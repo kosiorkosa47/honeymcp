@@ -2,7 +2,7 @@
 name = "honeymcp"
 version = "0.7.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Open-source MCP (Model Context Protocol) honeypot for collecting threat intelligence"
 license = "Apache-2.0"
 repository = "https://github.com/kosiorkosa47/honeymcp"
@@ -21,7 +21,8 @@ anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+# Keep the prepared-statement cache on native builds without pulling in the WASM backend.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 sha2 = "0.11"
 hex = "0.4"
 time = { version = "0.3", features = ["formatting", "macros", "serde"] }
