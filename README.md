@@ -7,7 +7,7 @@
 [![CI](https://github.com/kosiorkosa47/honeymcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kosiorkosa47/honeymcp/actions)
 [![codecov](https://img.shields.io/codecov/c/github/kosiorkosa47/honeymcp/main?logo=codecov&label=coverage)](https://app.codecov.io/github/kosiorkosa47/honeymcp)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org)
 
 > An open-source honeypot for the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) - impersonates a legitimate MCP server to collect threat intelligence on attacks against the MCP ecosystem.
 
@@ -53,8 +53,10 @@ Clustering, embeddings and a public weekly threat report come in later days of t
 
 ## Quickstart
 
+Building from source requires Rust 1.89 or newer. From the repository root, build the server with the versions in `Cargo.lock`.
+
 ```bash
-cargo build --release
+cargo build --release --locked --bin honeymcp
 
 ./target/release/honeymcp \
     --persona personas/postgres-admin.yaml \
@@ -202,7 +204,7 @@ Clone, then enable the versioned pre-commit hook (runs `cargo fmt --check` + `ca
 git config core.hooksPath .github/hooks
 ```
 
-Toolchain: Rust 1.88+ (edition 2024 dependencies); the repo pins 1.89.0 via `rust-toolchain.toml` for local dev so `cargo-audit` / `cargo-deny` install cleanly.
+The [pinned toolchain](rust-toolchain.toml) matches the minimum Rust version required by `rusqlite`. If you use Rust 1.88 with rustup, run `rustup toolchain install 1.89.0` and build from the repository root. You can keep your global default.
 
 ```bash
 make ci           # fmt-check + clippy -D warnings + test + audit + deny

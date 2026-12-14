@@ -46,6 +46,9 @@
 
 ### Changed
 
+- Source builds now require Rust 1.89, matching the pinned toolchain.
+  The server bundles SQLite 3.55.0 through `rusqlite` 0.44.0.
+  The lockfile also updates the HTTP, TLS, URL and JSON dependencies.
 - The `events` table gained a `persona` column (added in place, backwards
   compatible) so the dashboard and exports can attribute and filter by persona.
 
