@@ -11,9 +11,9 @@
 
 > An open-source honeypot for the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) - impersonates a legitimate MCP server to collect threat intelligence on attacks against the MCP ecosystem.
 
-**Status:** Building toward v1.0 on a 28-day sprint. Currently speaks Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE side by side.
+**Project status:** See the [v0.7.0 release notes](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0) for the published build and [Unreleased](CHANGELOG.md#unreleased) for changes on `main`. honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
 
-**Live:** [operator banner](http://54.169.235.208/) + [operator-auth dashboard](http://54.169.235.208/dashboard).
+**Public demo:** Offline. The [quickstart](#quickstart) explains how to build locally.
 
 ## What this is
 
@@ -26,6 +26,8 @@ What lands in SQLite: timestamp, method, IP, User-Agent, client name and version
 It's not a proxy. It won't protect your production MCP server. It's a trap you put on the internet to learn from. `GET /` returns a plain-text banner saying exactly that with a GDPR erasure contact. `GET /dashboard` is a server-rendered analyst surface (attack-intelligence overview, source-country map, campaign grouping, live feed, Attack Story Timeline, per-session MCP Sequence Diagram SVG at `/dashboard/sequence/<id>.svg`, and markdown report at `/dashboard/report.md`); operator traffic is filtered out by default with a `?include_operator=true` toggle. No admin panel, no write path exposed to the network.
 
 `honeymcp-probes` is the second binary in this crate. It fires the same 13 payloads the detectors are tuned for, so you can audit your own MCP server without standing up a honeypot. Same codebase, same taxonomy.
+
+[ArkLink](https://arklink.co/en/honeymcp) explains what a single honeymcp session can and cannot tell you.
 
 ## Why
 
@@ -49,7 +51,7 @@ MCP is a young protocol with a rapidly growing attack surface: **tool poisoning*
 - **Exposes build provenance** at `GET /version` (crate version, 12-char git short sha with a `-dirty` suffix when relevant, RFC3339 build time). Every deploy is verifiable in one curl.
 - **Exports to STIX 2.1** via `honeymcp --db hive.db --export-stix bundle.json`. Each detection becomes an `indicator` linked to MITRE ATT&CK / ATLAS `attack-pattern` objects (deduped across the bundle) plus per-event `observed-data` SCOs — TAXII / OpenCTI / Sentinel TI / Splunk Add-on for STIX ingest the file directly. Indicator UUIDs are v5-deterministic so re-exports stay stable.
 
-Clustering, embeddings and a public weekly threat report come in later days of the sprint (see `.local-plans/` if you are the maintainer).
+The [roadmap](#roadmap) lists current priorities. The [scope decisions](docs/scope-decisions.md#sd-5--ml-classifier-and-hdbscan-clustering-stay-cut) explain why clustering and ML classification were deferred.
 
 ## Quickstart
 
