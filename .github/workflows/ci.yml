@@ -89,10 +89,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      # The official image, which includes shellcheck.
+      - uses: docker://rhysd/actionlint:1.7.12
         with:
-          tool: actionlint
-      - run: actionlint
+          args: -color
 
   bench-smoke:
     name: cargo bench --no-run
