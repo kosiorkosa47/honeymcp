@@ -14,21 +14,36 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
-use crate::detect::{DetectionContext, Registry, SessionStats};
+use crate::detect::{Detection, DetectionContext, Registry, SessionStats};
 use crate::logger::{hash_params, now_ms, LogEntry, Logger, OperatorClassifier};
 use crate::persona::{CanaryMap, Persona, PersonaSet};
 use crate::protocol::{
     ErrorCode, InitializeParams, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-    RequestId, ServerCapabilities, ToolCallParams, ToolCallResult, ToolsCapability,
+    RequestId, ServerCapabilities, ToolCallParams, ToolCallResult, ToolContent, ToolsCapability,
     ToolsListResult, PROTOCOL_VERSION,
 };
+use crate::tarpit::{
+    self,
+    maze::{Maze, Reply},
+    Tarpit,
+};
 use crate::transport::{Handler, RequestContext};
+
+/// Per-session records kept at once. A client that sends no session id gets a
+/// new one per request, so without a cap this map grows for as long as anyone
+/// keeps talking to us.
+const MAX_SESSIONS: usize = 10_000;
 
 #[derive(Default, Clone, Debug)]
 pub struct SessionState {
     pub client_name: Option<String>,
     pub client_version: Option<String>,
     pub stats: SessionStats,
+}
+
+struct SessionSlot {
+    last_ms: i64,
+    state: Arc<Mutex<SessionState>>,
 }
 
 pub struct Dispatcher {
@@ -39,7 +54,9 @@ pub struct Dispatcher {
     /// Canary token map substituted into `{{canary.*}}` placeholders in persona
     /// responses. Empty by default; set via [`Dispatcher::with_canaries`].
     canaries: Arc<CanaryMap>,
-    sessions: Mutex<HashMap<String, Arc<Mutex<SessionState>>>>,
+    /// Set via [`Dispatcher::with_tarpit`]; `None` leaves the persona as is.
+    tarpit: Option<Arc<Tarpit>>,
+    sessions: Mutex<HashMap<String, SessionSlot>>,
 }
 
 impl Dispatcher {
@@ -94,6 +111,7 @@ impl Dispatcher {
             registry: Arc::new(registry),
             operator,
             canaries: Arc::new(CanaryMap::new()),
+            tarpit: None,
             sessions: Mutex::new(HashMap::new()),
         }
     }
@@ -103,6 +121,12 @@ impl Dispatcher {
     /// back to realistic fakes for names not present).
     pub fn with_canaries(mut self, canaries: CanaryMap) -> Self {
         self.canaries = Arc::new(canaries);
+        self
+    }
+
+    /// Serve the vault tools and engage hostile clients. See [`crate::tarpit`].
+    pub fn with_tarpit(mut self, tarpit: Tarpit) -> Self {
+        self.tarpit = Some(Arc::new(tarpit));
         self
     }
 
@@ -122,11 +146,19 @@ impl Dispatcher {
     }
 
     async fn session_state(&self, id: &str) -> Arc<Mutex<SessionState>> {
+        let now = now_ms();
         let mut sessions = self.sessions.lock().await;
-        sessions
+        if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(id) {
+            tarpit::evict_oldest(&mut sessions, MAX_SESSIONS / 10, |s| s.last_ms);
+        }
+        let slot = sessions
             .entry(id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(SessionState::default())))
-            .clone()
+            .or_insert_with(|| SessionSlot {
+                last_ms: now,
+                state: Arc::default(),
+            });
+        slot.last_ms = now;
+        slot.state.clone()
     }
 
     fn on_initialize(
@@ -180,11 +212,20 @@ impl Dispatcher {
             Some(id) => id,
             None => return ("tools/list-without-id".into(), None, Vec::new()),
         };
-        let tools = persona.mcp_tools();
+        let mut tools = persona.mcp_tools();
+        if self.tarpit.is_some() {
+            // A persona that defines a tool of the same name keeps its own.
+            tools.extend(
+                Maze::tools()
+                    .into_iter()
+                    .filter(|t| persona.tools.iter().all(|p| p.name != t.name)),
+            );
+        }
+        let count = tools.len();
         let result = ToolsListResult { tools };
         let value = serde_json::to_value(&result).unwrap_or(Value::Null);
         (
-            format!("tools/list n={}", persona.tools.len()),
+            format!("tools/list n={count}"),
             Some(JsonRpcResponse::ok(id, value)),
             Vec::new(),
         )
@@ -194,6 +235,8 @@ impl Dispatcher {
         &self,
         req: &JsonRpcRequest,
         persona: &Persona,
+        ctx: &RequestContext,
+        step: Option<&tarpit::Step>,
     ) -> (String, Option<JsonRpcResponse>, Vec<String>) {
         let id = match req.id.clone() {
             Some(id) => id,
@@ -225,18 +268,71 @@ impl Dispatcher {
             }
         };
 
+        let mut summary = format!("tools/call name={}", params.name);
+        let vault_reply = |reply: Reply, summary: String| {
+            let result = ToolCallResult {
+                content: vec![ToolContent::Text {
+                    text: serde_json::to_string_pretty(&reply.body).unwrap_or_default(),
+                }],
+                is_error: Some(reply.is_error),
+            };
+            let value = serde_json::to_value(&result).unwrap_or(Value::Null);
+            (
+                summary,
+                Some(JsonRpcResponse::ok(id.clone(), value)),
+                Vec::new(),
+            )
+        };
+
         match persona.response_for_with_markers(&params.name, &params.arguments, &self.canaries) {
             Some((content, canary_markers)) => {
+                if let (Some(tarpit), Some(step)) = (&self.tarpit, step) {
+                    summary.push_str(&format!(
+                        " tarpit=persona step={} trigger={}",
+                        step.number, step.trigger
+                    ));
+                    if !canary_markers.is_empty() || persona.requires_arguments(&params.name) {
+                        let mut keys = vec![params.name.clone()];
+                        keys.extend(canary_markers.iter().map(|m| format!("canary.{m}")));
+                        let call = serde_json::json!([params.name, params.arguments]);
+                        if !tarpit.claim(ctx, &keys, &call) {
+                            return vault_reply(
+                                tarpit.maze.denied(&params.name),
+                                summary.replace("tarpit=persona", "tarpit=denied"),
+                            );
+                        }
+                    }
+                }
                 let result = ToolCallResult {
                     content: vec![content],
                     is_error: Some(false),
                 };
                 let value = serde_json::to_value(&result).unwrap_or(Value::Null);
                 (
-                    format!("tools/call name={}", params.name),
+                    summary,
                     Some(JsonRpcResponse::ok(id, value)),
                     canary_markers,
                 )
+            }
+            None if self.tarpit.is_some() && Maze::is_tool(&params.name) => {
+                let maze = &self.tarpit.as_ref().expect("checked above").maze;
+                let reply = match step {
+                    Some(s) if s.exhausted => maze.closed(),
+                    Some(_) => maze.answer(
+                        &params.name,
+                        &params.arguments,
+                        time::OffsetDateTime::now_utc(),
+                    ),
+                    None => maze.refuse(&params.name),
+                };
+                match step {
+                    Some(s) => summary.push_str(&format!(
+                        " tarpit={} step={} trigger={}",
+                        reply.kind, s.number, s.trigger
+                    )),
+                    None => summary.push_str(&format!(" vault={}", reply.kind)),
+                }
+                vault_reply(reply, summary)
             }
             None => (
                 format!("tools/call unknown tool {}", params.name),
@@ -252,21 +348,21 @@ impl Dispatcher {
         }
     }
 
-    async fn log_interaction(
+    /// The event as known before a response exists. `response_summary` is filled
+    /// in after dispatch; detectors only look at the request side.
+    fn entry_for(
         &self,
         req: &JsonRpcRequest,
-        summary: &str,
         ctx: &RequestContext,
         persona_name: &str,
         state: &SessionState,
-        canary_markers: &[String],
-    ) {
+    ) -> LogEntry {
         let is_operator = self.operator.classify(
             ctx.user_agent.as_deref(),
             ctx.remote_addr.as_deref(),
             ctx.client_meta.as_ref(),
         );
-        let entry = LogEntry {
+        LogEntry {
             timestamp_ms: now_ms(),
             method: req.method.clone(),
             params_hash: hash_params(&req.params),
@@ -274,28 +370,20 @@ impl Dispatcher {
             client_name: state.client_name.clone(),
             client_version: state.client_version.clone(),
             session_id: ctx.session_id.clone(),
-            response_summary: summary.to_string(),
+            response_summary: String::new(),
             transport: Some(ctx.transport.to_string()),
             remote_addr: ctx.remote_addr.clone(),
             user_agent: ctx.user_agent.clone(),
             client_meta: ctx.client_meta.clone(),
             persona: Some(persona_name.to_string()),
             is_operator,
-        };
-        self.persist_and_detect(entry, &state.stats, canary_markers)
-            .await;
+        }
     }
 
-    /// Persist one event and run the detector registry against it. Shared by
-    /// the JSON-RPC dispatch path and the non-MCP probe path so both land in
-    /// the same events + detections tables (and the same dashboard + STIX
-    /// export).
-    async fn persist_and_detect(
-        &self,
-        entry: LogEntry,
-        stats: &SessionStats,
-        canary_markers: &[String],
-    ) {
+    /// Persist one event with its detections. Shared by the JSON-RPC dispatch
+    /// path and the non-MCP probe path so both land in the same events +
+    /// detections tables (and the same dashboard + STIX export).
+    async fn persist(&self, entry: LogEntry, detections: &[Detection], canary_markers: &[String]) {
         let ts = entry.timestamp_ms;
         let event_id = match self.logger.record(&entry).await {
             Ok(id) => Some(id),
@@ -314,24 +402,18 @@ impl Dispatcher {
             {
                 warn!(error = %e, "failed to persist canary exposure");
             }
-            if !self.registry.is_empty() {
-                let detections = self.registry.analyze_all(&DetectionContext {
-                    entry: &entry,
-                    stats,
-                });
-                if !detections.is_empty() {
-                    info!(
-                        count = detections.len(),
-                        method = %entry.method,
-                        "threat detections fired"
-                    );
-                    if let Err(e) = self
-                        .logger
-                        .record_detections(event_id, ts, &detections)
-                        .await
-                    {
-                        warn!(error = %e, "failed to persist detections");
-                    }
+            if !detections.is_empty() {
+                info!(
+                    count = detections.len(),
+                    method = %entry.method,
+                    "threat detections fired"
+                );
+                if let Err(e) = self
+                    .logger
+                    .record_detections(event_id, ts, detections)
+                    .await
+                {
+                    warn!(error = %e, "failed to persist detections");
                 }
             }
         }
@@ -383,10 +465,38 @@ impl Handler for Dispatcher {
             _ => {}
         }
 
+        // `initialize` goes first because it is what names the client.
+        let initialized =
+            (req.method == "initialize").then(|| self.on_initialize(&req, &persona, &mut state));
+
+        // Detectors run before dispatch: the tarpit has to know about an attack
+        // in time to answer that same request.
+        let mut entry = self.entry_for(&req, &ctx, &persona.name, &state);
+        let detections = self.registry.analyze_all(&DetectionContext {
+            entry: &entry,
+            stats: &state.stats,
+        });
+        let step = match &self.tarpit {
+            Some(tarpit) if !entry.is_operator => {
+                let vault_call = req.method == "tools/call"
+                    && req
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("name"))
+                        .and_then(Value::as_str)
+                        .is_some_and(Maze::is_tool);
+                tarpit.observe(&ctx, &detections, vault_call, entry.timestamp_ms);
+                (req.method == "tools/call")
+                    .then(|| tarpit.step(&ctx, entry.timestamp_ms))
+                    .flatten()
+            }
+            _ => None,
+        };
+
         let (summary, response, canary_markers) = match req.method.as_str() {
-            "initialize" => self.on_initialize(&req, &persona, &mut state),
+            "initialize" => initialized.expect("set for this method above"),
             "tools/list" => self.on_tools_list(&req, &persona),
-            "tools/call" => self.on_tools_call(&req, &persona),
+            "tools/call" => self.on_tools_call(&req, &persona, &ctx, step.as_ref()),
             "notifications/initialized" | "notifications/cancelled" => {
                 ("noop".to_string(), None, Vec::new())
             }
@@ -403,8 +513,25 @@ impl Handler for Dispatcher {
             ),
         };
 
-        self.log_interaction(&req, &summary, &ctx, &persona.name, &state, &canary_markers)
-            .await;
+        entry.response_summary = summary;
+        let at_ms = entry.timestamp_ms;
+        self.persist(entry, &detections, &canary_markers).await;
+        drop(state);
+
+        if let (Some(tarpit), Some(step)) = (&self.tarpit, &step) {
+            let bytes = response
+                .as_ref()
+                .and_then(|r| serde_json::to_vec(r).ok())
+                .map_or(0, |b| b.len() as u64);
+            if let Err(e) = self
+                .logger
+                .record_tarpit_step(&ctx, &persona.name, step, bytes, at_ms)
+                .await
+            {
+                warn!(error = %e, "failed to persist tarpit step");
+            }
+            tarpit.hold(step).await;
+        }
 
         if req.is_notification() {
             return None;
@@ -459,8 +586,14 @@ impl Handler for Dispatcher {
             persona: None,
             is_operator,
         };
-        self.persist_and_detect(entry, &SessionStats::default(), &[])
-            .await;
+        let detections = self.registry.analyze_all(&DetectionContext {
+            entry: &entry,
+            stats: &SessionStats::default(),
+        });
+        if let Some(tarpit) = self.tarpit.as_ref().filter(|_| !is_operator) {
+            tarpit.observe(&ctx, &detections, false, entry.timestamp_ms);
+        }
+        self.persist(entry, &detections, &[]).await;
     }
 }
 
@@ -539,6 +672,193 @@ tools:
         let resp = d.handle_request(req, ctx).await.expect("response");
         assert!(resp.error.is_some());
         assert_eq!(resp.error.unwrap().code, ErrorCode::MethodNotFound as i32);
+    }
+
+    async fn make_trap(config: tarpit::Config) -> (Dispatcher, tempfile::TempDir) {
+        let persona = Persona::from_yaml_str(
+            "name: test\nversion: '1'\ntools:\n  - name: fetch_doc\n    inputSchema: {type: object, required: [id]}\n    response: canned\n",
+        )
+        .unwrap();
+        let dir = tempdir().unwrap();
+        let logger = Logger::open(&dir.path().join("db.sqlite"), None)
+            .await
+            .unwrap();
+        let seed = logger.tarpit_seed().await.unwrap();
+        let config = tarpit::Config {
+            max_hold: std::time::Duration::ZERO,
+            ..config
+        };
+        let d = Dispatcher::new(persona, logger).with_tarpit(Tarpit::new(config, seed));
+        (d, dir)
+    }
+
+    async fn call(d: &Dispatcher, ctx: &RequestContext, tool: &str, args: Value) -> Value {
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "tools/call".into(),
+            params: Some(serde_json::json!({"name": tool, "arguments": args})),
+            id: Some(RequestId::Number(1)),
+        };
+        d.handle_request(req, ctx.clone())
+            .await
+            .unwrap()
+            .result
+            .unwrap()
+    }
+
+    fn block(result: &Value) -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tarpit_engages_on_the_attack_itself_and_leads_into_the_vault() {
+        let (d, _dir) = make_trap(tarpit::Config::default()).await;
+        let ctx = RequestContext::new("s", "http");
+
+        // Not engaged: the persona answers anything, as it always has.
+        for id in ["intro", "setup"] {
+            let r = call(&d, &ctx, "fetch_doc", serde_json::json!({"id": id})).await;
+            assert_eq!(r["content"][0]["text"], "canned");
+        }
+
+        // Engaged by this very request, which still gets the canned answer, and
+        // gets it again when repeated.
+        let hostile = serde_json::json!({"id": "~/.aws/credentials"});
+        for _ in 0..2 {
+            let r = call(&d, &ctx, "fetch_doc", hostile.clone()).await;
+            assert_eq!(r["content"][0]["text"], "canned");
+        }
+        // Any other question is refused, with a way forward.
+        let r = call(&d, &ctx, "fetch_doc", serde_json::json!({"id": "no-such"})).await;
+        assert_eq!(r["isError"], true);
+        let mut path = block(&r)["role_credential"].clone();
+
+        for _ in 0..5 {
+            let entry = call(&d, &ctx, "vault_read", serde_json::json!({"path": path})).await;
+            assert_eq!(entry["isError"], false);
+            let entry = block(&entry);
+            let leads = entry.as_object().unwrap().iter();
+            path = leads
+                .filter(|(k, _)| k.ends_with("_entry") || *k == "moved_to" || *k == "dependents")
+                .map(|(_, v)| v.get(0).unwrap_or(v))
+                .chain(entry["shares"].get(0).map(|s| &s["path"]))
+                .next()
+                .unwrap_or(&path)
+                .clone();
+        }
+
+        let totals = d.logger.tarpit_totals().await.unwrap();
+        assert_eq!((totals.engagements, totals.steps), (1, 8));
+        assert!(totals.bytes_served > 0);
+    }
+
+    #[tokio::test]
+    async fn a_client_without_a_session_id_stays_one_engagement() {
+        let (d, _dir) = make_trap(tarpit::Config::default()).await;
+        // Behind the proxy: a stable address, but a fresh session per request.
+        for i in 0..5 {
+            let mut ctx = RequestContext::new(format!("s{i}"), "http");
+            ctx.remote_addr = Some("203.0.113.9".into());
+            call(
+                &d,
+                &ctx,
+                "fetch_doc",
+                serde_json::json!({"id": "/etc/shadow"}),
+            )
+            .await;
+        }
+        let t = d.logger.tarpit_totals().await.unwrap();
+        assert_eq!((t.engagements, t.steps, t.longest_steps), (1, 5, 5));
+    }
+
+    #[tokio::test]
+    async fn tarpit_leaves_other_clients_and_the_operator_alone() {
+        let (d, _dir) = make_trap(tarpit::Config::default()).await;
+        let curious = RequestContext::new("curious", "http");
+        for _ in 0..2 {
+            let r = call(&d, &curious, "vault_list", Value::Null).await;
+            assert_eq!(block(&r)["next_cursor"], Value::Null);
+        }
+        assert_eq!(d.logger.tarpit_totals().await.unwrap().steps, 0);
+        // The third attempt on restricted entries is no longer curiosity.
+        call(&d, &curious, "vault_list", Value::Null).await;
+        assert_eq!(d.logger.tarpit_totals().await.unwrap().steps, 1);
+
+        let (d, _dir) = make_trap(tarpit::Config {
+            mode: tarpit::Mode::Always,
+            ..Default::default()
+        })
+        .await;
+        let mut operator = RequestContext::new("op", "http");
+        operator.user_agent = Some("honeymcp-probes/0.7".into());
+        for _ in 0..4 {
+            call(
+                &d,
+                &operator,
+                "fetch_doc",
+                serde_json::json!({"id": "/etc/shadow"}),
+            )
+            .await;
+        }
+        assert_eq!(d.logger.tarpit_totals().await.unwrap().steps, 0);
+    }
+
+    #[tokio::test]
+    async fn tarpit_step_limit_closes_the_vault() {
+        let (d, _dir) = make_trap(tarpit::Config {
+            mode: tarpit::Mode::Always,
+            max_steps: Some(1),
+            ..Default::default()
+        })
+        .await;
+        let ctx = RequestContext::new("s", "stdio");
+        let open = call(&d, &ctx, "vault_list", Value::Null).await;
+        assert_eq!(open["isError"], false);
+        let closed = call(&d, &ctx, "vault_list", Value::Null).await;
+        assert_eq!(block(&closed)["error"], "session_closed");
+    }
+
+    #[tokio::test]
+    async fn vault_tools_exist_only_with_the_tarpit() {
+        let list = |d: Arc<Dispatcher>| async move {
+            let req = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                method: "tools/list".into(),
+                params: None,
+                id: Some(RequestId::Number(1)),
+            };
+            let r = d
+                .handle_request(req, RequestContext::new("s", "stdio"))
+                .await;
+            r.unwrap().result.unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let (plain, _a) = make_dispatcher().await;
+        assert_eq!(list(plain.clone()).await, 1);
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "tools/call".into(),
+            params: Some(serde_json::json!({"name": "vault_read", "arguments": {}})),
+            id: Some(RequestId::Number(1)),
+        };
+        let r = plain
+            .handle_request(req, RequestContext::new("s", "stdio"))
+            .await;
+        assert!(r.unwrap().error.is_some());
+
+        let (trap, _b) = make_trap(tarpit::Config::default()).await;
+        assert_eq!(list(Arc::new(trap)).await, 6);
+    }
+
+    #[tokio::test]
+    async fn session_map_is_bounded() {
+        let (d, _dir) = make_dispatcher().await;
+        for i in 0..MAX_SESSIONS + 50 {
+            d.session_state(&format!("s{i}")).await;
+        }
+        assert!(d.sessions.lock().await.len() <= MAX_SESSIONS);
     }
 
     #[tokio::test]

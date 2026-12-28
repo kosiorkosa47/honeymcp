@@ -98,6 +98,7 @@ struct StatsForTemplate {
     mcp_detections: i64,
     probe_detections: i64,
     unique_remote_addrs_24h: i64,
+    tarpit: crate::logger::TarpitTotals,
     operator_traffic_included: bool,
     server: ServerForTemplate,
 }
@@ -210,6 +211,7 @@ pub async fn index_handler(
         mcp_detections: stats_snap.mcp_detections,
         probe_detections: stats_snap.probe_detections,
         unique_remote_addrs_24h: stats_snap.unique_remote_addrs_24h,
+        tarpit: stats_snap.tarpit,
         operator_traffic_included: stats_snap.operator_traffic_included,
         server: ServerForTemplate {
             name: stats_snap.server.name,
@@ -861,6 +863,11 @@ mod tests {
             mcp_detections: 0,
             probe_detections: 0,
             unique_remote_addrs_24h: 0,
+            tarpit: crate::logger::TarpitTotals {
+                engagements: 1,
+                steps: 42,
+                ..Default::default()
+            },
             operator_traffic_included: false,
             server: ServerForTemplate {
                 name: "test".into(),
@@ -889,6 +896,7 @@ mod tests {
         assert!(html.contains("attack intelligence"));
         assert!(html.contains("source countries"));
         assert!(html.contains("live feed"));
+        assert!(html.contains("tarpit steps"));
     }
 
     #[test]

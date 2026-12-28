@@ -108,6 +108,9 @@ fn generate_session_id() -> String {
     format!("http-{ts:x}-{nanos:x}")
 }
 
+/// Longest client-supplied session id we keep. Ours are under 40 characters.
+const MAX_SESSION_ID_LEN: usize = 128;
+
 fn resolve_session_id(q: &SessionQuery, headers: &HeaderMap) -> String {
     q.session_id
         .clone()
@@ -117,6 +120,9 @@ fn resolve_session_id(q: &SessionQuery, headers: &HeaderMap) -> String {
                 .and_then(|v| v.to_str().ok())
                 .map(String::from)
         })
+        // Session ids are held in memory per session, so their size is ours to
+        // limit, not the client's.
+        .filter(|id| id.len() <= MAX_SESSION_ID_LEN)
         .unwrap_or_else(generate_session_id)
 }
 

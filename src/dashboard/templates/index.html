@@ -25,6 +25,13 @@
     <div class="hm-stat-value">{{ stats.mcp_detections }}</div>
     <div class="hm-stat-meta">MCP surface &middot; probe {{ stats.probe_detections }}</div>
   </div>
+  {% if stats.tarpit.engagements %}
+  <div class="hm-stat">
+    <div class="hm-stat-label">tarpit steps</div>
+    <div class="hm-stat-value">{{ stats.tarpit.steps }}</div>
+    <div class="hm-stat-meta">{{ stats.tarpit.engagements }} client{{ "s" if stats.tarpit.engagements != 1 else "" }} &middot; longest {{ stats.tarpit.longest_steps }}</div>
+  </div>
+  {% endif %}
   <div class="hm-stat">
     <div class="hm-stat-label">persona</div>
     <div class="hm-stat-value hm-stat-value--small">{{ stats.server.name }}</div>

@@ -99,6 +99,7 @@ and leaking the log back to the attacker is one of the worst failure modes.
 | Memory exhaustion via oversized body | `RequestBodyLimitLayer` caps request body at 256 KiB | Very large streaming responses from persona not currently possible (persona is static), so no outbound cap needed |
 | ReDoS in detector regexes | Each detector regex is bounded (`{1,N}` quantifiers, no nested ambiguity) and compiled lazily. Unit tests cover adversarial inputs | Adding new detectors without regex review is the risk - see CONTRIBUTING.md checklist |
 | SSE subscriber leak | `/sse` and `/mcp` GET evict on client disconnect; keep-alive every 15s | Long-lived connections from hostile clients could pile up. `tower_governor` applies to the initial GET so practical ceiling is ~20 concurrent SSE per IP |
+| Attacker uses the tarpit to exhaust the honeypot | Vault content is computed from the handle, so depth costs no memory. Tracked sources and sessions are capped at 10,000 each, held replies at 128, and `tower_governor` still limits each IP | Every step writes one event row. The table trims at 1M rows, so a long flood pushes out older captures |
 | Persistent-connection slow-loris via Streamable HTTP SSE | axum / hyper timeouts at the transport layer | No explicit per-connection write timeout; consider `tower-http::timeout` layer |
 
 ### 2.6 Elevation of privilege
@@ -134,6 +135,15 @@ self-scope, and does not refuse to talk to arbitrary targets.
 Contributions that turn honeymcp into a more general attack framework (e.g.
 persona-driven credential dumping from real upstream MCP servers, automatic
 spraying) will not be merged - see `CONTRIBUTING.md`.
+
+The tarpit (`docs/tarpit.md`) stays on the passive side of that line. It answers
+requests a client chose to send to this server. Its replies are data without
+instructions, and name no URL, IP address or public host, so a client that follows
+every lead still talks only to honeymcp. Changes that make replies steer a client
+towards other systems, or tell it to run something, will not be merged.
+
+A hijacked agent belonging to the operator can be engaged too, at the operator's
+expense. `--tarpit-max-steps` limits that.
 
 ### 3.3 Shared-tenancy / collaborative research
 

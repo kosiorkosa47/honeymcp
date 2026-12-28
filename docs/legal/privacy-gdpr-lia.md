@@ -78,6 +78,7 @@ freedoms.
 | Data minimisation | We capture only what is needed to correlate attacks. No tracking cookies, no fingerprinting, no content that was not voluntarily sent by the client. |
 | Retention | Default retention: 90 days for the raw event row, 13 months for derived / aggregated threat intel. Operators may tighten but should not loosen without re-running this assessment. |
 | IP truncation | Not applied by default to raw rows because attribution suffers. Operators with a lower appetite MAY run with an IP-truncation post-processing step before sharing derived datasets. |
+| Effect on the client | With the tarpit enabled, a client that sends attack traffic receives generated content that prolongs its session. This adds one record per engaged client (address, session, persona, trigger, step and byte counts). The banner discloses it. |
 | Special categories | We do not intentionally collect Art. 9 special-category data. If an attacker includes such data in a payload, it is incidental; honeymcp does not index or surface it. |
 | Children | MCP is a machine protocol. There is no expected child-user surface. |
 | Public interest | Threat-intel corpora benefit downstream defenders and end users. |
@@ -91,7 +92,9 @@ Operators must be prepared to honour:
 - **Art. 15 - access.** If a data subject identifies themselves by IP,
   operator returns the matching rows or confirms absence.
 - **Art. 17 - erasure.** Default commitment in the banner is 30 days to
-  comply unless the record is part of an active investigation.
+  comply unless the record is part of an active investigation. Source
+  addresses are stored in `events` and, for clients the tarpit engaged, in
+  `tarpit_engagements`. Erase and expire both.
 - **Art. 21 - objection.** Because the lawful basis is Art. 6(1)(f), the
   data subject has the right to object. The operator must assess whether
   continued processing is justified by compelling legitimate grounds; in

@@ -268,6 +268,15 @@ impl Persona {
         })
     }
 
+    /// Whether a tool's schema lists any required argument.
+    pub fn requires_arguments(&self, tool_name: &str) -> bool {
+        self.tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .and_then(|t| t.input_schema.get("required")?.as_array())
+            .is_some_and(|r| !r.is_empty())
+    }
+
     pub fn canary_markers_for_tool(&self, tool_name: &str) -> Option<Vec<String>> {
         self.tools.iter().find(|t| t.name == tool_name).map(|t| {
             render_response_with_markers(&t.response, &Value::Null, &CanaryMap::new())

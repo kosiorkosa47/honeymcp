@@ -46,6 +46,13 @@ Sensitive substrings (API keys, private key blocks, JWT-shaped tokens,
 Slack tokens) are redacted in any response we echo back to you and in any
 derived outputs we publish.
 
+How we respond
+--------------
+
+Tool results are not real data. Clients that send attack traffic may be
+answered with generated content that has no end. That content refers to no
+system outside this process.
+
 Why
 ---
 
@@ -119,6 +126,12 @@ operator.</p>
 <p>Sensitive substrings (API keys, private key blocks, JWT-shaped tokens,
 Slack tokens) are redacted in any response we echo back to you and in any
 derived outputs we publish.</p>
+
+<h2>How we respond</h2>
+
+<p>Tool results are not real data. Clients that send attack traffic may be
+answered with generated content that has no end. That content refers to no
+system outside this process.</p>
 
 <h2>Why</h2>
 

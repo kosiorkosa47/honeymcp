@@ -10,4 +10,5 @@ pub mod protocol;
 pub mod server;
 pub mod stats;
 pub mod stix;
+pub mod tarpit;
 pub mod transport;

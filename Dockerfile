@@ -59,4 +59,5 @@ CMD ["--transport","http","--http-addr","0.0.0.0:8080", \
      "--persona","vercel=/opt/honeymcp/personas/vercel-admin.yaml", \
      "--persona","stripe=/opt/honeymcp/personas/stripe-finance.yaml", \
      "--default-persona","aws", \
+     "--tarpit","detected", \
      "--db","/var/lib/honeymcp/hive.db","--jsonl","/var/lib/honeymcp/hive.jsonl"]
