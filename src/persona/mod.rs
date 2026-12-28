@@ -6,8 +6,8 @@ use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -74,12 +74,9 @@ fn template_re() -> &'static Regex {
 
 /// Deterministic, realistic-looking fake for a canary placeholder that has no
 /// real value configured. Keyed on the placeholder name so the same name
-/// always yields the same fake within and across runs (DefaultHasher uses a
-/// fixed seed), which keeps a session's responses internally consistent.
+/// always yields the same fake within and across runs, which keeps a session's
+/// responses internally consistent.
 fn fallback_canary(name: &str) -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    name.hash(&mut h);
-    let seed = h.finish();
     let lower = name.to_ascii_lowercase();
     if lower.contains("region") {
         return "us-east-1".to_string();
@@ -89,31 +86,36 @@ fn fallback_canary(name: &str) -> String {
     // secret blob, not an AKIA id.
     if lower.contains("secret") {
         // 40-char base64-ish secret.
-        const ALPH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        let mut s = seed ^ 0x9E3779B97F4A7C15;
-        for _ in 0..40 {
-            out.push(ALPH[(s % ALPH.len() as u64) as usize] as char);
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-        }
-        return out;
+        return fake_chars(
+            name,
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+            40,
+        );
     }
     if lower.ends_with("akid") || lower.contains("access_key") || lower.contains("akid") {
         // AWS access key ids are "AKIA" + 16 uppercase base32-ish chars.
-        const ALPH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        let mut out = String::from("AKIA");
-        let mut s = seed;
-        for _ in 0..16 {
-            out.push(ALPH[(s % ALPH.len() as u64) as usize] as char);
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-        }
-        return out;
+        return format!(
+            "AKIA{}",
+            fake_chars(name, b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16)
+        );
     }
     "REDACTED".to_string()
+}
+
+/// `len` characters picked from `alphabet` by hashing `name`. A plain
+/// congruential generator is not enough here: its low bits repeat every
+/// `alphabet.len()` steps, which made every fake a rotation of the same string.
+fn fake_chars(name: &str, alphabet: &[u8], len: usize) -> String {
+    (0u32..)
+        .flat_map(|block| {
+            let mut h = Sha256::new();
+            h.update(block.to_be_bytes());
+            h.update(name.as_bytes());
+            <[u8; 32]>::from(h.finalize())
+        })
+        .take(len)
+        .map(|b| alphabet[b as usize % alphabet.len()] as char)
+        .collect()
 }
 
 /// Render a persona response template, substituting `{{canary.x}}` from the
@@ -458,6 +460,15 @@ tools:
     }
 
     #[test]
+    fn fallback_fakes_share_no_visible_substring() {
+        let a = fallback_canary("aws_sm_secret");
+        let b = fallback_canary("aws_file_secret");
+        for i in 0..=a.len() - 6 {
+            assert!(!b.contains(&a[i..i + 6]), "{a} and {b} overlap");
+        }
+    }
+
+    #[test]
     fn render_leaves_plain_text_untouched() {
         let canaries = CanaryMap::new();
         assert_eq!(
@@ -479,6 +490,17 @@ tools:
             "name: {name}\nversion: \"1\"\ntools:\n  - name: t\n    response: r\n"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn bundled_personas_do_not_give_themselves_away() {
+        let tell = Regex::new(r"(?i)honey|canned|decoy|path-agnostic").unwrap();
+        for file in std::fs::read_dir("personas").unwrap() {
+            let path = file.unwrap().path();
+            // The parsed persona, so comments in the YAML do not count.
+            let served = format!("{:?}", Persona::from_path(&path).unwrap());
+            assert!(!tell.is_match(&served), "{}", path.display());
+        }
     }
 
     #[test]
