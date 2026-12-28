@@ -46,10 +46,10 @@ detections rows + JSONL append) within 250 ms p99.
 exported via `--features otel` to a collector. Local-only operators
 without OTLP can grep `journalctl` for `latency_ms` fields.
 
-**Why this number:** the dispatcher benchmarks at ~600 µs end-to-end
-on M1 for a small payload (`benches/dispatcher.rs`). 250 ms p99 leaves
-~400× headroom for SQLite contention spikes and detector regex
-backtracking on large payloads.
+The 250 ms target allows for SQLite contention and larger payloads. The
+historical M1 dispatcher measurement of about 600 µs for a small payload
+predates the eleven-detector registry. Run `cargo bench --bench dispatcher`
+to measure the current build.
 
 ### SLO-3: Detection accuracy
 
