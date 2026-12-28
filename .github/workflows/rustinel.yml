@@ -41,7 +41,7 @@ jobs:
 
       # Pinned to a commit. The v0 tag still points at 0.1.1, which checks no
       # advisories in CI. Go back to a release tag once a newer one is out.
-      - uses: kosiorkosa47/rustinel@e30d0130e93d2b028a2b6847f9c10c60a295cc92
+      - uses: kosiorkosa47/rustinel@74b4d3dbda61620ec091e79a6ea984c24882ed6b
         with:
           command: diff
           base-lockfile: base.Cargo.lock
