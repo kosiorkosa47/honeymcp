@@ -2,65 +2,64 @@
 
 ## [Unreleased]
 
+## [0.8.0-rc.1]
+
 ### Added
 
-- **Dashboard attack-intelligence overview.** `/dashboard` now derives a
-  last-24h analyst view from SQLite: attack classes, attacker goal summaries,
-  top campaigns grouped by source/user-agent/class, MCP risk score, source
-  country pulse map, detector co-occurrence heatmap, live SSE feed, and a
-  one-click markdown report at `/dashboard/report.md`.
-- **Persona-vs-observed-intent SVG.** `/dashboard/sankey.svg` renders a
-  dependency-free server-side flow from persona surface to observed attack
-  class, so operators can see whether traffic is actually exercising MCP tools
-  or just probing generic web paths.
-- **Dashboard splits counts by attack surface.** Events and detector hits are
-  now reported as MCP surface vs probe surface, so commodity web scanning that
-  lands on the non-MCP probe paths (`/.env`, `/.git`, ...) no longer inflates
-  the numbers that should describe MCP-targeted threat. The "detector hits"
-  headline reflects the MCP surface.
+- **Dashboard overview.** `/dashboard` uses the most recent events from
+  the past 24 hours, up to 5,000. It shows attack classes, inferred goals, source
+  countries, detector co-occurrence and campaigns grouped by source IP,
+  user agent and class. The MCP risk score excludes web probes. A live SSE
+  feed and a Markdown report at `/dashboard/report.md` are also available.
+- **Persona activity.** `/dashboard/sankey.svg` shows flows from each persona
+  to observed attack classes.
+- **Separate MCP and probe counts.** The dashboard shows MCP detector hits
+  separately from web probes. `/stats` adds `mcp_events`, `probe_events`,
+  `mcp_detections` and `probe_detections`. Totals still include both surfaces.
 - **Multi-persona routing.** One process now serves several personas, selected
   by URL path (`/<persona>/mcp`), over a single database and dashboard. The
-  bare `/mcp` serves the default; an unknown key falls back to the default
-  rather than 404. Each event records which persona served it. CLI:
-  `--persona [key=]path` (repeatable) and `--default-persona`.
-- **AWS persona with canary credentials.** `personas/aws-admin.yaml` exposes
-  cloud-ops tools whose required arguments pull attacker intent into the logged
-  params; credential-bearing responses carry canary tokens. Persona responses
-  gained templating: `{{canary.*}}` (from a gitignored canary map, with a
-  deterministic realistic fallback) and `{{arg.*}}` (echoes the caller's own
-  arguments). New `--canaries` flag plus `./canaries.yaml` auto-discovery.
-- **Wider request telemetry.** A curated allowlist of high-signal headers
-  (`authorization`, `x-api-key`, `origin`, `referer`, `cf-connecting-ip`,
-  `cf-ipcountry`, `geoip-country`, `x-real-ip`, `true-client-ip`, `via`,
-  `sec-*`) is captured into `client_meta`, each value truncated.
-- **Non-MCP probe logging.** Requests to unmodelled paths (`/.env`,
-  `/.git/config`, `/admin`, and the like) are logged as `probe` events and run
-  through the detector registry, so a credential-file scan trips `secret_exfil`
-  even without an MCP handshake. The request body is not buffered.
-- **Four cloud-attack detectors** (registry now eleven): `ssrf_imds` (cloud
-  instance metadata endpoints), `path_traversal` (`../` and URL-encoded
-  variants), `aws_intent` (per-tool credential-access vs discovery
-  classification), and `scanner_fingerprint` (Censys, Shodan, MCP-specific and
-  raw-HTTP clients). Each carries MITRE ATT&CK mappings; see
-  [`docs/MITRE-MAPPING.md`](docs/MITRE-MAPPING.md).
+  bare `/mcp` and unknown keys use the default persona. MCP events record the
+  serving persona. Repeat `--persona [key=]path` and select the default with
+  `--default-persona`.
+- **AWS persona and response templates.** `personas/aws-admin.yaml` uses
+  `{{arg.*}}` for caller arguments and `{{canary.*}}` for canary values.
+  Supply a map with `--canaries`, `HONEYMCP_CANARIES` or `./canaries.yaml`.
+  Unconfigured markers render as deterministic synthetic values.
+- **Canary alert correlation.** Tool calls record marker names in
+  `canary_exposures`. Import a JSON file containing a `hits` array with
+  `--import-canary-hits` to store alert metadata in `canary_hits`. Repeated
+  imports skip duplicate hits. The dashboard compares alerts from the last
+  24 hours with exposures up to 24 hours before each alert. An explicit marker
+  must match. Without one, the link is inferred from timing and needs review.
+- **Wider request telemetry.** Selected HTTP headers, including
+  `Authorization`, `X-API-Key`, `Origin`, `Referer` and `CF-IPCountry`,
+  are captured in `client_meta` with a limit of 512 characters per value.
+- **Non-MCP probe logging.** Unmatched HTTP paths generate `probe` events.
+  The server records the method, path and query and runs the detectors
+  without buffering the request body.
+- **Four new detectors** bring the registry to eleven.
+  `ssrf_imds` checks for cloud metadata access, `path_traversal` covers
+  plain and URL-encoded paths, `aws_intent` classifies AWS tool calls and
+  `scanner_fingerprint` identifies scanner clients. See the
+  [MITRE ATT&CK mappings](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0-rc.1/docs/MITRE-MAPPING.md).
 
 ### Changed
 
 - Source builds now require Rust 1.89, matching the pinned toolchain.
   The server bundles SQLite 3.55.0 through `rusqlite` 0.44.0.
   The lockfile also updates the HTTP, TLS, URL and JSON dependencies.
-- The `events` table gained a `persona` column (added in place, backwards
-  compatible) so the dashboard and exports can attribute and filter by persona.
+- SQLite adds a nullable `events.persona` column on open. The dashboard uses
+  it for attribution. STIX exports do not include a persona field or filter.
+- The container now starts AWS, GitHub, Vercel and Stripe together. The
+  default at `/mcp` changed from GitHub to AWS.
 
 ### Security
 
-- Production Caddy deployments now require a host-local source allowlist in
-  addition to Basic Auth for `/dashboard`, `/dashboard/*`, `/stats`,
-  `/healthz`, and `/version`; the real operator address stays in
-  `/etc/honeymcp/operator-allowlist` and is not committed.
-- The honeypot container binds to `127.0.0.1:8080`; all external traffic
-  reaches it through Caddy, so the backend is no longer directly addressable on
-  the internet on port 8080.
+- The supplied Caddy configuration requires a host-local source allowlist
+  and Basic Auth for `/dashboard`, `/dashboard/*`, `/stats`, `/healthz` and
+  `/version`. It reads the allowlist from `/etc/honeymcp/operator-allowlist`.
+- Compose publishes the backend on `127.0.0.1:8080`. Standalone deployments
+  need their own access controls for operator endpoints.
 - The host hardening script now installs an sshd drop-in that disables password
   and keyboard-interactive auth, disables root login, limits auth retries, and
   restricts logins to the expected `ubuntu` operator user.
@@ -68,21 +67,38 @@
 ### CI / infrastructure
 
 - **rustinel supply-chain risk diff** runs on dependency PRs and posts a sticky
-  comment alongside cargo-audit / cargo-deny; a reviewed `rustinel.toml`
-  baselines the two native dependencies (`ring`, `libsqlite3-sys`).
-- **Box auto-deploy.** A systemd timer pulls, rebuilds and restarts the live
-  honeypot whenever `main` advances and every CI check-run on that commit is
-  green. Scripts versioned under [`deploy/`](deploy/).
-- **Docker build provenance from deploy SHA.** `docker compose build` now
-  passes the checked CI-green `origin/main` commit into `build.rs`, so
-  `/version` reports a traceable git sha even when the Docker build context
-  does not include `.git`.
+  comment. The policy in `rustinel.toml` lists `ring` and `libsqlite3-sys`
+  as reviewed native dependencies.
+- **Box auto-deploy.** A systemd timer checks for updates to `main`. The
+  [deployment script](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0-rc.1/deploy/auto-deploy.sh) checks CI results before
+  deploying a new commit and passes its SHA to the Compose build so
+  `/version` can report the revision without a Git checkout in the image.
 
 ### Fixed
 
 - The `fuzz-smoke` workflow installs a prebuilt `cargo-fuzz` and builds the
   fuzz targets for the gnu triple, fixing breakage from the latest nightly and
   the musl static-libc sanitizer incompatibility.
+
+### Upgrading from 0.7.0
+
+- To keep GitHub at `/mcp`, retain the `github` route and change the image
+  command from `--default-persona aws` to `--default-persona github`.
+  Single-persona CLI configurations still work.
+- Back up SQLite before the first start. The server adds `events.persona`,
+  `canary_exposures` and `canary_hits` in place. Older events may have no
+  persona. The Sankey chart groups these under “probe surface” even for
+  MCP events. The counters use the method to distinguish probes.
+- To reconstruct exposures for earlier `tools/call` events, run
+  `--backfill-canary-exposures` with the original persona definitions and
+  default. Missing or unrecognized persona names fall back to that default.
+- Check strict JSONL and `/stats` consumers for new fields and account for
+  `probe` events when comparing totals. Review access and retention for
+  SQLite, JSONL and backups. Truncated headers can still contain secrets.
+- Use Rust 1.89 or newer for source builds. Update struct literals for the
+  new fields in `LogEntry`, `RequestContext` and `StatsSnapshot`.
+
+[Full comparison](https://github.com/kosiorkosa47/honeymcp/compare/v0.7.0...v0.8.0-rc.1)
 
 ## [0.7.0] - 2026-05-05
 
