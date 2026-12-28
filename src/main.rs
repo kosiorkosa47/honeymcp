@@ -3,10 +3,11 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use tracing::info;
+use tracing::{info, warn};
 
 use honeymcp::canary;
 use honeymcp::detect::Registry;
@@ -15,6 +16,7 @@ use honeymcp::persona::{Persona, PersonaSet};
 use honeymcp::server::Dispatcher;
 use honeymcp::stats::LoggerStatsProvider;
 use honeymcp::stix::{self, StixSourceEvent};
+use honeymcp::tarpit::{self, Tarpit};
 use honeymcp::transport::http::HttpTransport;
 use honeymcp::transport::stdio::StdioTransport;
 use honeymcp::transport::Transport;
@@ -23,6 +25,17 @@ use honeymcp::transport::Transport;
 enum TransportKind {
     Stdio,
     Http,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TarpitMode {
+    /// Serve the persona only.
+    Off,
+    /// Engage a client after a high-severity detection or repeated attempts on
+    /// restricted vault entries.
+    Detected,
+    /// Engage every client except operator traffic.
+    Always,
 }
 
 #[derive(Debug, Parser)]
@@ -73,6 +86,21 @@ struct Cli {
     /// raw events without any post-processing.
     #[arg(long)]
     disable_detectors: bool,
+
+    /// Keep hostile automated clients busy in a synthetic credential vault that
+    /// has no end. Adds five vault tools to every persona. See docs/tarpit.md.
+    #[arg(long, value_enum, default_value_t = TarpitMode::Off)]
+    tarpit: TarpitMode,
+
+    /// Longest time one tarpit reply is held back, in milliseconds. The hold
+    /// grows by 100 ms per step up to this value; 0 disables it.
+    #[arg(long, default_value_t = 4000, value_parser = clap::value_parser!(u64).range(0..=30_000))]
+    tarpit_max_hold_ms: u64,
+
+    /// Close the vault to a client after this many steps. Unlimited when
+    /// omitted. Set it if your own agents can reach this server.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    tarpit_max_steps: Option<u64>,
 
     /// Export the SQLite corpus to a STIX 2.1 Bundle JSON file and exit.
     /// Mutually exclusive with honeypot mode — when set, the binary does
@@ -152,9 +180,29 @@ async fn main() -> Result<()> {
         Registry::default_enabled()
     };
     info!(detectors = registry.len(), "detection registry loaded");
-    let dispatcher: Arc<Dispatcher> = Arc::new(
-        Dispatcher::with_persona_set(persona_set, logger, registry).with_canaries(canaries),
-    );
+    if cli.tarpit == TarpitMode::Detected && cli.disable_detectors {
+        warn!("--tarpit detected with --disable-detectors: only repeated vault access can engage");
+    }
+    let mut dispatcher =
+        Dispatcher::with_persona_set(persona_set, logger, registry).with_canaries(canaries);
+    let mode = match cli.tarpit {
+        TarpitMode::Off => None,
+        TarpitMode::Detected => Some(tarpit::Mode::Detected),
+        TarpitMode::Always => Some(tarpit::Mode::Always),
+    };
+    if let Some(mode) = mode {
+        info!(?mode, max_hold_ms = cli.tarpit_max_hold_ms, max_steps = ?cli.tarpit_max_steps, "tarpit enabled");
+        let seed = dispatcher.logger().tarpit_seed().await?;
+        dispatcher = dispatcher.with_tarpit(Tarpit::new(
+            tarpit::Config {
+                mode,
+                max_hold: Duration::from_millis(cli.tarpit_max_hold_ms),
+                max_steps: cli.tarpit_max_steps,
+            },
+            seed,
+        ));
+    }
+    let dispatcher: Arc<Dispatcher> = Arc::new(dispatcher);
 
     match cli.transport {
         TransportKind::Stdio => {

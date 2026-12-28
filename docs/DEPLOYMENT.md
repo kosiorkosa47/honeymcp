@@ -58,6 +58,7 @@ services:
       - --persona=vercel=/opt/honeymcp/personas/vercel-admin.yaml
       - --persona=stripe=/opt/honeymcp/personas/stripe-finance.yaml
       - --default-persona=github
+      - --tarpit=detected
       - --db=/var/lib/honeymcp/hive.db
       - --jsonl=/var/lib/honeymcp/hive.jsonl
 ```

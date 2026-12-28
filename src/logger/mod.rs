@@ -25,6 +25,8 @@ use tokio::sync::Mutex;
 
 use crate::canary::{CanaryHit, CanaryImportSummary};
 use crate::detect::Detection;
+use crate::tarpit::Step;
+use crate::transport::RequestContext;
 
 /// A single request/response interaction that we persist for later analysis.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +71,22 @@ pub fn hash_params(params: &Option<Value>) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Aggregate over `tarpit_engagements`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TarpitTotals {
+    /// Clients engaged, counting one again if it returns after its engagement
+    /// has lapsed or the server has restarted.
+    pub engagements: i64,
+    /// Tool calls answered while engaged. These are also ordinary rows in
+    /// `events`; subtract them when comparing traffic volume with a period in
+    /// which the tarpit was off.
+    pub steps: i64,
+    pub bytes_served: i64,
+    pub held_ms: i64,
+    pub longest_steps: i64,
+    pub longest_ms: i64,
+}
+
 /// Combined SQLite+JSONL logger. Clonable via Arc so multiple tasks can share it.
 #[derive(Clone)]
 pub struct Logger {
@@ -87,6 +105,9 @@ const EVENTS_TRIM_BATCH: i64 = 100_000;
 /// insert. A legitimate MCP tool call carries at most a few KB of arguments;
 /// anything larger is an attacker trying to blow up the database.
 const MAX_PARAMS_BYTES: usize = 64 * 1024;
+
+/// Newest tarpit engagement rows kept.
+const MAX_TARPIT_ENGAGEMENTS: i64 = 100_000;
 
 struct LoggerInner {
     db: Mutex<Connection>,
@@ -167,6 +188,27 @@ impl Logger {
                 ON canary_hits(marker);
             CREATE INDEX IF NOT EXISTS idx_canary_hits_later_ip
                 ON canary_hits(later_token_use_ip);
+
+            -- Keyed-hash secret behind the synthetic vault. Kept with the data so
+            -- handles already given out stay valid across restarts.
+            CREATE TABLE IF NOT EXISTS tarpit_seed (
+                id    INTEGER PRIMARY KEY CHECK (id = 1),
+                seed  BLOB    NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tarpit_engagements (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                source        TEXT    NOT NULL,
+                first_ms      INTEGER NOT NULL,
+                session_id    TEXT    NOT NULL,
+                remote_addr   TEXT,
+                persona       TEXT    NOT NULL,
+                trigger_name  TEXT    NOT NULL,
+                last_ms       INTEGER NOT NULL,
+                steps         INTEGER NOT NULL,
+                bytes_served  INTEGER NOT NULL,
+                held_ms       INTEGER NOT NULL,
+                UNIQUE (source, first_ms)
+            );
             "#,
         )
         .context("initializing events + detections schema")?;
@@ -501,6 +543,90 @@ impl Logger {
             .filter_map(|r| r.ok())
             .collect();
         Ok(rows)
+    }
+
+    /// Seed for the synthetic vault, created on first use.
+    pub async fn tarpit_seed(&self) -> Result<[u8; 32]> {
+        let mut fresh = [0u8; 32];
+        fresh[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        fresh[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        let db = self.inner.db.lock().await;
+        db.execute(
+            "INSERT OR IGNORE INTO tarpit_seed (id, seed) VALUES (1, ?1)",
+            params![fresh.as_slice()],
+        )
+        .context("storing tarpit seed")?;
+        db.query_row("SELECT seed FROM tarpit_seed WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .context("reading tarpit seed")
+    }
+
+    /// Add one served step to the engagement's running totals. `session_id`,
+    /// `remote_addr` and `persona` are those of its first step.
+    pub async fn record_tarpit_step(
+        &self,
+        ctx: &RequestContext,
+        persona: &str,
+        step: &Step,
+        bytes: u64,
+        now_ms: i64,
+    ) -> Result<()> {
+        let db = self.inner.db.lock().await;
+        db.execute(
+            "INSERT INTO tarpit_engagements
+                (source, first_ms, session_id, remote_addr, persona, trigger_name,
+                 last_ms, steps, bytes_served, held_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
+             ON CONFLICT(source, first_ms) DO UPDATE SET
+                last_ms      = excluded.last_ms,
+                steps        = steps + 1,
+                bytes_served = bytes_served + excluded.bytes_served,
+                held_ms      = held_ms + excluded.held_ms",
+            params![
+                step.source,
+                step.engaged_ms,
+                ctx.session_id,
+                ctx.remote_addr,
+                persona,
+                step.trigger,
+                now_ms,
+                bytes as i64,
+                step.hold.as_millis() as i64,
+            ],
+        )
+        .context("upserting tarpit engagement")?;
+        db.execute(
+            "DELETE FROM tarpit_engagements
+             WHERE id <= (SELECT MAX(id) FROM tarpit_engagements) - ?1",
+            params![MAX_TARPIT_ENGAGEMENTS],
+        )
+        .context("trimming tarpit engagements")?;
+        Ok(())
+    }
+
+    /// Totals over every engagement on record. Operator traffic is never
+    /// engaged, so there is no operator split to make.
+    pub async fn tarpit_totals(&self) -> Result<TarpitTotals> {
+        let db = self.inner.db.lock().await;
+        let totals = db.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(steps), 0), COALESCE(SUM(bytes_served), 0),
+                    COALESCE(SUM(held_ms), 0), COALESCE(MAX(steps), 0),
+                    COALESCE(MAX(last_ms - first_ms), 0)
+             FROM tarpit_engagements",
+            [],
+            |r| {
+                Ok(TarpitTotals {
+                    engagements: r.get(0)?,
+                    steps: r.get(1)?,
+                    bytes_served: r.get(2)?,
+                    held_ms: r.get(3)?,
+                    longest_steps: r.get(4)?,
+                    longest_ms: r.get(5)?,
+                })
+            },
+        )?;
+        Ok(totals)
     }
 
     pub async fn count_events(&self, include_operator: bool) -> Result<i64> {
@@ -967,6 +1093,46 @@ mod tests {
         };
         logger.record(&entry).await.unwrap();
         assert_eq!(logger.count_events(true).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn tarpit_seed_survives_reopening_and_steps_add_up() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let logger = Logger::open(&path, None).await.unwrap();
+        let seed = logger.tarpit_seed().await.unwrap();
+        assert_ne!(seed, [0; 32]);
+
+        let step = |source: &str, number| Step {
+            source: source.into(),
+            engaged_ms: 1_000,
+            trigger: "aws_intent",
+            number,
+            hold: std::time::Duration::from_millis(100 * number),
+            exhausted: false,
+        };
+        // One client that gets a new session id per request, then another client.
+        let ctx = |session: &str| RequestContext::new(session, "http");
+        logger
+            .record_tarpit_step(&ctx("s1"), "aws-admin", &step("ip:a", 1), 500, 1_000)
+            .await
+            .unwrap();
+        logger
+            .record_tarpit_step(&ctx("s2"), "aws-admin", &step("ip:a", 2), 700, 4_000)
+            .await
+            .unwrap();
+        logger
+            .record_tarpit_step(&ctx("s3"), "aws-admin", &step("ip:b", 1), 10, 1_500)
+            .await
+            .unwrap();
+        drop(logger);
+
+        let logger = Logger::open(&path, None).await.unwrap();
+        assert_eq!(logger.tarpit_seed().await.unwrap(), seed);
+        let t = logger.tarpit_totals().await.unwrap();
+        assert_eq!((t.engagements, t.steps, t.bytes_served), (2, 3, 1_210));
+        assert_eq!((t.held_ms, t.longest_steps), (400, 2));
+        assert_eq!(t.longest_ms, 3_000);
     }
 
     #[tokio::test]

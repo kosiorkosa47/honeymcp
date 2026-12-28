@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use std::time::Instant;
 
-use crate::logger::Logger;
+use crate::logger::{Logger, TarpitTotals};
 
 #[derive(Debug, Serialize)]
 pub struct ServerIdentity {
@@ -39,6 +39,8 @@ pub struct StatsSnapshot {
     pub detections_by_category: Vec<(String, i64)>,
     pub unique_remote_addrs_24h: i64,
     pub top_tools: Vec<(String, i64)>,
+    /// What the tarpit has served. All zero when it has never engaged anyone.
+    pub tarpit: TarpitTotals,
     /// True iff operator-tagged events were folded into the counts above.
     /// The default `/stats` response excludes operator traffic, so any
     /// number a third party reads here reflects the external corpus only.
@@ -110,6 +112,7 @@ impl StatsProvider for LoggerStatsProvider {
                 .unique_remote_addrs_since(day_ago_ms, include_operator)
                 .await?,
             top_tools: self.logger.top_tools(10, include_operator).await?,
+            tarpit: self.logger.tarpit_totals().await?,
             operator_traffic_included: include_operator,
         })
     }
