@@ -4,6 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  # New advisories appear without a commit here. A weekly run finds them before
+  # they block an unrelated pull request.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+# A newer push to a pull request replaces the run in progress. Runs on main
+# always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 # Least privilege: CI only reads the repo. Jobs that need more declare it
 # locally.
@@ -14,13 +25,16 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
+# Rust jobs install 1.89.0, the version rust-toolchain.toml pins. Installing
+# stable only downloads a second toolchain that cargo then ignores.
+
 jobs:
   fmt:
     name: cargo fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -29,12 +43,12 @@ jobs:
     name: cargo clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   test:
     name: cargo test (${{ matrix.os }})
@@ -44,40 +58,48 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --all-targets
+      - run: cargo test --locked --all-targets
 
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7
+      # Prebuilt. Compiling cargo-audit took most of this job.
+      - uses: taiki-e/install-action@v2
         with:
-          key: audit
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
+          tool: cargo-audit@0.22.1
       - run: cargo audit
 
   deny:
     name: cargo deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
           arguments: --all-features
 
+  workflows:
+    name: actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The official image, which includes shellcheck.
+      - uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
+
   bench-smoke:
     name: cargo bench --no-run
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
         with:
           # Bench harness shares most deps with the test profile, but
@@ -87,13 +109,13 @@ jobs:
       # `--no-run` builds the bench binaries without executing them.
       # Catches API drift in `benches/*.rs` before it ships to main and
       # leaves anyone running `cargo bench` locally with a broken harness.
-      - run: cargo bench --no-run --benches
+      - run: cargo bench --locked --no-run --benches
 
   docker:
     name: docker build + smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         id: checkout
       - uses: docker/setup-buildx-action@v4
 
@@ -134,7 +156,8 @@ jobs:
           done
 
           echo "--- /healthz ---"
-          curl -fsS http://127.0.0.1:8080/healthz | grep -qx ok
+          body=$(curl -fsS http://127.0.0.1:8080/healthz)
+          grep -qx ok <<< "$body"
 
           echo "--- /version ---"
           v=$(curl -fsS http://127.0.0.1:8080/version)
@@ -149,8 +172,8 @@ jobs:
           echo "$v" | jq -e '.build_time_utc | endswith("Z")' >/dev/null
 
           echo "--- GET / (Accept: text/plain → operator banner) ---"
-          curl -fsS -H 'Accept: text/plain' http://127.0.0.1:8080/ \
-            | grep -qi 'honeypot'
+          body=$(curl -fsS -H 'Accept: text/plain' http://127.0.0.1:8080/)
+          grep -qi 'honeypot' <<< "$body"
 
           echo "--- POST /mcp initialize (Streamable HTTP) ---"
           curl -fsS --max-time 5 -X POST http://127.0.0.1:8080/mcp \
@@ -158,6 +181,18 @@ jobs:
             -H 'Accept: application/json' \
             -d '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18"}}' \
             | jq -e '.result.protocolVersion | length > 0' >/dev/null
+
+          echo "--- tarpit: on in the image, and engages on an attack ---"
+          call() {
+            curl -fsS --max-time 10 -X POST http://127.0.0.1:8080/mcp \
+              -H 'Content-Type: application/json' -H 'X-Forwarded-For: 203.0.113.9' \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+              | jq -r '.result.content[0].text'
+          }
+          call get_secret_value '{"secret_id":"prod/rds/master"}' >/dev/null
+          path=$(call get_secret_value '{"secret_id":"no/such/secret"}' | jq -er .role_credential)
+          call vault_read "{\"path\":\"$path\"}" | jq -e '.state | length > 0' >/dev/null
+          curl -fsS http://127.0.0.1:8080/stats | jq -e '.tarpit.engagements == 1' >/dev/null
 
       - name: Container logs (always, for postmortem)
         if: always()
@@ -171,15 +206,15 @@ jobs:
     name: coverage (llvm-cov)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Generate coverage (lcov)
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov --locked --workspace --lcov --output-path lcov.info
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
         with:
@@ -192,7 +227,7 @@ jobs:
       # require a token; the action fails *open* on flake (fail_ci_if_error
       # is left default false) so a Codecov outage does not gate merges.
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           files: lcov.info
           flags: rust

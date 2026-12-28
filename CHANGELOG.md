@@ -93,6 +93,11 @@
 - Synthetic values for unconfigured canary markers were rotations of one another,
   which gave the honeypot away to a client that compared two of them. They are now
   independent. Values change once on upgrade. Configured canaries are not affected.
+- The rustinel check on pull requests now compares dependencies against the RustSec
+  database and scans the source of every locked crate. Before, it did neither and
+  did not say so.
+- `event-listener` and `rustix` are updated past RUSTSEC-2026-0221 and
+  RUSTSEC-2026-0486. Neither crate is part of the default server binary.
 - The AWS, GitHub and filesystem personas no longer name the honeypot in their
   responses. The filesystem persona serves the `aws_file_*` canary markers.
 - Per-session state in the dispatcher is limited to 10,000 sessions, and

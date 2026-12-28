@@ -11,8 +11,22 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      # These share types across crates and only build when bumped together.
+      opentelemetry:
+        patterns: ["opentelemetry*", "tracing-opentelemetry"]
       minor-and-patch:
         update-types: ["minor", "patch"]
+    labels: ["dependencies", "rust"]
+
+  - package-ecosystem: "cargo"
+    directory: "/fuzz"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "chore(fuzz)"
+    groups:
+      fuzz:
+        patterns: ["*"]
     labels: ["dependencies", "rust"]
 
   - package-ecosystem: "github-actions"
@@ -24,6 +38,9 @@ updates:
       timezone: "Europe/Warsaw"
     commit-message:
       prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
     labels: ["dependencies", "github-actions"]
 
   - package-ecosystem: "docker"
@@ -35,4 +52,7 @@ updates:
       timezone: "Europe/Warsaw"
     commit-message:
       prefix: "chore(docker)"
+    # The builder image has to match rust-toolchain.toml. Bump both by hand.
+    ignore:
+      - dependency-name: "rust"
     labels: ["dependencies", "docker"]

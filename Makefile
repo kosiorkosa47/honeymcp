@@ -44,7 +44,7 @@ audit:
 	cargo audit
 
 deny:
-	cargo deny check
+	cargo deny --all-features check
 
 coverage:
 	cargo llvm-cov --workspace --lcov --output-path lcov.info

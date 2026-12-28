@@ -1,10 +1,10 @@
 name: rustinel
 
-# Defensive supply-chain risk diff on every PR that touches the dependency
-# graph. rustinel flags typosquats, phone-home build.rs, secret-exfil patterns
-# and advisory matches, then posts a sticky comment showing how the PR changes
-# supply-chain risk. Complements cargo-audit / cargo-deny with behaviour-level
-# signal. Non-gating by default: it reports, it doesn't block the merge.
+# Supply-chain risk diff for pull requests that touch the dependency graph.
+# rustinel looks for typosquats, build scripts that reach the network, code that
+# collects secrets, and known advisories, then posts one comment that it updates in
+# place. It adds behaviour-level signal to cargo-audit and cargo-deny. The check
+# fails on a policy violation (rustinel.toml) but is not required for merging.
 on:
   pull_request:
     paths:
@@ -15,26 +15,32 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write # sticky risk-diff comment
+  pull-requests: write # the comment
+
+concurrency:
+  group: rustinel-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   supply-chain:
     name: rustinel supply-chain diff
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # full history so the PR base lockfile is reachable
+          fetch-depth: 0 # the base commit has to be reachable
 
+      # For building rustinel. Cargo uses the pinned toolchain in this checkout.
       - uses: dtolnay/rust-toolchain@stable
 
-      # Pull the dependency graph as it stood on the base branch so rustinel
-      # can diff against it. Falls back to the head lockfile for first-time or
-      # detached cases (a no-op diff rather than a hard failure).
+      # Falls back to the head lockfile, which gives an empty diff.
       - name: Resolve base lockfile
-        run: git show "origin/${{ github.base_ref }}:Cargo.lock" > base.Cargo.lock || cp Cargo.lock base.Cargo.lock
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git show "$BASE_SHA:Cargo.lock" > base.Cargo.lock || cp Cargo.lock base.Cargo.lock
 
-      - uses: kosiorkosa47/rustinel@v0
+      # Pinned to a commit. Versions before 0.2.0 check no advisories in CI.
+      - uses: kosiorkosa47/rustinel@b870ac0cac5d762e44457b394ef5bda648eb0de5 # v0.2.0
         with:
           command: diff
           base-lockfile: base.Cargo.lock
