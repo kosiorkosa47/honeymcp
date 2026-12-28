@@ -20,7 +20,7 @@ jobs:
     outputs:
       tag: ${{ steps.notes.outputs.tag }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check release tag and extract changelog
         id: notes
         shell: bash
@@ -87,7 +87,7 @@ jobs:
             archive: zip
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # rust-toolchain.toml pins 1.89.0. Install that exact version plus the
       # cross-compile target, otherwise rust-std for the target is missing
@@ -164,7 +164,7 @@ jobs:
       # See docs/SLSA.md for the verification workflow.
       - name: Generate SLSA build provenance
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ env.ASSET }}
 
@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         id: checkout
 
       - uses: docker/setup-qemu-action@v4
@@ -275,7 +275,7 @@ jobs:
       # and `gh attestation verify-image` both resolve the signed predicate
       # without a separate file. Verification recipe in docs/SLSA.md.
       - name: Generate SLSA build provenance for image
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
