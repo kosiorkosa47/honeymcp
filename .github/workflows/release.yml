@@ -1,23 +1,68 @@
 name: release
 
 on:
+  workflow_dispatch:  # Rehearse all five packages without publishing.
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc.*'
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write  # required for cosign keyless signing via OIDC
-  attestations: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.notes.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check release tag and extract changelog
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($tag)" >&2
+            exit 1
+          fi
+
+          # Match the literal version, with or without a release date.
+          awk -v heading="## [$version]" '
+            /^##[[:space:]]/ {
+              if (found) exit
+              found = ($0 == heading || index($0, heading " - ") == 1)
+            }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -Eq '^[[:space:]]*[^#[:space:]]' release-notes.md; then
+            echo "Missing or empty changelog section for $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Save validated release notes
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   build:
+    needs: preflight
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -61,7 +106,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> $GITHUB_ENV
+          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
 
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} --bins
@@ -71,33 +116,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME}"
-          staging="honeymcp-${version}-${{ matrix.target }}"
-          mkdir -p "$staging"
-          cp LICENSE README.md CHANGELOG.md "$staging/"
+          staging="honeymcp-${RELEASE_TAG}-${{ matrix.target }}"
+          mkdir "$staging"
+          cp LICENSE README.md CHANGELOG.md canaries.example.yaml "$staging/"
+          cp -R personas "$staging/"
           for bin in honeymcp honeymcp-probes; do
-            if [[ -f "target/${{ matrix.target }}/release/${bin}" ]]; then
-              cp "target/${{ matrix.target }}/release/${bin}" "$staging/"
-            fi
+            cp "target/${{ matrix.target }}/release/$bin" "$staging/"
           done
           tar czf "${staging}.tar.gz" "$staging"
+          tar tzf "${staging}.tar.gz" "$staging"/{honeymcp,honeymcp-probes} \
+            "$staging"/{LICENSE,README.md,CHANGELOG.md,canaries.example.yaml} \
+            "$staging"/personas/*.yaml > /dev/null
           shasum -a 256 "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
-          echo "ASSET=${staging}.tar.gz" >> $GITHUB_ENV
-          echo "ASSET_SHA=${staging}.tar.gz.sha256" >> $GITHUB_ENV
+          echo "ASSET=${staging}.tar.gz" >> "$GITHUB_ENV"
+          echo "ASSET_SHA=${staging}.tar.gz.sha256" >> "$GITHUB_ENV"
 
       - name: Package (zip, windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}"
-          $staging = "honeymcp-$version-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-          Copy-Item LICENSE, README.md, CHANGELOG.md $staging
+          $ErrorActionPreference = 'Stop'
+          $staging = "honeymcp-$env:RELEASE_TAG-${{ matrix.target }}"
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item LICENSE, README.md, CHANGELOG.md, canaries.example.yaml $staging
+          Copy-Item -Recurse personas $staging
           foreach ($bin in @('honeymcp.exe','honeymcp-probes.exe')) {
-            $src = "target/${{ matrix.target }}/release/$bin"
-            if (Test-Path $src) { Copy-Item $src $staging }
+            Copy-Item "target/${{ matrix.target }}/release/$bin" $staging
           }
           Compress-Archive -Path "$staging/*" -DestinationPath "$staging.zip"
+          Expand-Archive -Path "$staging.zip" -DestinationPath unpacked
+          $root = (Resolve-Path $staging).Path
+          foreach ($file in Get-ChildItem -Path $root -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
+            if (-not (Test-Path "unpacked/$relative" -PathType Leaf)) {
+              throw "Missing $relative in $staging.zip"
+            }
+          }
           $hash = (Get-FileHash "$staging.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $staging.zip" | Out-File -Encoding ASCII "$staging.zip.sha256"
           Add-Content -Path $env:GITHUB_ENV -Value "ASSET=$staging.zip"
@@ -109,6 +163,7 @@ jobs:
       # with `gh attestation verify <artifact> --owner kosiorkosa47`.
       # See docs/SLSA.md for the verification workflow.
       - name: Generate SLSA build provenance
+        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v3
         with:
           subject-path: ${{ env.ASSET }}
@@ -124,11 +179,18 @@ jobs:
           retention-days: 7
 
   container:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     name: container image (GHCR + cosign)
     runs-on: ubuntu-latest
     needs: build
     steps:
       - uses: actions/checkout@v6
+        id: checkout
 
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -160,6 +222,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          build-args: |
+            HONEYMCP_GIT_SHA=${{ steps.checkout.outputs.commit }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -227,20 +291,18 @@ jobs:
           retention-days: 90
 
   publish:
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
     name: publish github release
     runs-on: ubuntu-latest
     needs: [build, container]
     steps:
-      - uses: actions/checkout@v6
+      - name: Download validated release notes
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
 
-      # Bulk `download-artifact@v4` against many artifacts is flaky on the
-      # parallel blob-storage fetch; switch to per-artifact pulls with
-      # merge-multiple so each download is its own retry domain.
-      #
-      # NOTE: build job uploads artifacts with name "honeymcp-<target>"
-      # (see line ~109 above), NOT "binary-<target>" -- a mismatched
-      # pattern here silently downloaded nothing and left the release
-      # missing binaries.
       - name: Download binary artifacts
         uses: actions/download-artifact@v8
         with:
@@ -253,21 +315,6 @@ jobs:
         with:
           path: dist
           name: sbom
-
-      - name: Extract changelog for this version
-        id: changelog
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="${version}" '
-            $0 ~ ("^## \\[" v "\\]") { on=1; print; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' CHANGELOG.md > release-notes.md || true
-          if [[ ! -s release-notes.md ]]; then
-            echo "Release ${GITHUB_REF_NAME}" > release-notes.md
-          fi
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@v3
@@ -283,4 +330,4 @@ jobs:
             dist/honeymcp-*.zip.sha256
             dist/honeymcp.spdx.json
             dist/honeymcp.cdx.json
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true

@@ -519,10 +519,13 @@ pub(super) fn render_persona_sankey_svg(rows: &[RawEventRow], now_ms: i64) -> St
     for row in rows.iter().take(MAX_DASHBOARD_ROWS) {
         let detectors = detector_names(row);
         let class = classify(row, &detectors);
-        let persona = row
-            .persona
-            .clone()
-            .unwrap_or_else(|| "probe surface".into());
+        // Rows from before the persona column have none either, so a missing
+        // persona alone does not mean the request missed the MCP surface.
+        let persona = match &row.persona {
+            Some(name) => name.clone(),
+            None if row.method == "probe" => "probe surface".into(),
+            None => "MCP, no persona".into(),
+        };
         *flows.entry((persona, class.name.to_string())).or_insert(0) += 1;
     }
 
@@ -1518,6 +1521,23 @@ mod tests {
         assert_eq!(ev.attack_class, ".env / config exfil");
         assert_eq!(ev.path, "/.git/config?a=b");
         assert_eq!(ev.detections, vec!["secret_exfil_targets"]);
+    }
+
+    #[test]
+    fn sankey_keeps_unattributed_mcp_rows_apart_from_probes() {
+        let mut migrated = row("tools/list", serde_json::json!({}));
+        migrated.persona = None;
+        let mut current = row("tools/list", serde_json::json!({}));
+        current.persona = Some("aws-admin".into());
+        let mut scan = probe("/admin", None);
+        scan.persona = None;
+
+        let svg = |rows: &[RawEventRow]| render_persona_sankey_svg(rows, 1_700_000_030_000);
+        let all = svg(&[migrated.clone(), current, scan]);
+        for label in ["MCP, no persona", "aws-admin", "probe surface"] {
+            assert!(all.contains(label), "missing {label}");
+        }
+        assert!(!svg(&[migrated]).contains("probe surface"));
     }
 
     #[test]

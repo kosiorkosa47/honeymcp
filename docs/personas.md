@@ -31,14 +31,15 @@ One process can serve several personas at once, each reachable at `/<key>/mcp`
 optionally with a short route key, and pick the default:
 
 ```bash
-honeymcp \
+honeymcp --transport http \
   --persona aws=personas/aws-admin.yaml \
-  --persona personas/github-admin.yaml \
+  --persona github=personas/github-admin.yaml \
   --default-persona aws
 ```
 
-When a persona references canary tokens (see `tools[].response` below), supply
-the values with `--canaries canaries.yaml`.
+The CLI uses the first route as the default unless you pass
+`--default-persona`. Unknown keys also use that default. See the
+[image defaults and GitHub override](DEPLOYMENT.md#choosing-the-default-persona).
 
 The loader reads the persona files at startup. It does not reload on disk
 changes, so restart the process after editing a persona.
@@ -237,14 +238,13 @@ This is the text returned when the tool is called. The engine matches by tool
 name; a plain string is returned verbatim, which is the safe, deterministic,
 easy-to-audit default.
 
-Two optional template markers turn a static response into a live one:
+Two optional template markers can substitute values in the response.
 
-- `{{canary.NAME}}` is replaced with a token from the canary map loaded via
-  `--canaries` (a YAML file with a top-level `canary:` table). With no value
-  configured it renders a deterministic, realistic-looking fake, so the
-  response stays credible even before a real canary is wired up. Use this to
-  hand an attacker fake-but-tripwired AWS keys, database credentials, and the
-  like.
+- `{{canary.NAME}}` uses a value from a YAML map with a top-level `canary`
+  table. The loader checks `--canaries`, then `HONEYMCP_CANARIES`, then
+  `./canaries.yaml`. See [the example map](../canaries.example.yaml).
+  Missing values render as deterministic synthetic data. A recorded marker
+  alone does not establish that a configured canary was served.
 - `{{arg.NAME}}` is replaced with the caller's own tool-call argument. Echoing
   an attacker's input back (a target ARN, a requested path) makes the response
   feel real and pulls their intent into the params honeymcp already logs. It

@@ -94,6 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        id: checkout
       - uses: docker/setup-buildx-action@v4
 
       # Build the same Dockerfile that ships releases. Caching on a CI box
@@ -103,6 +104,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          build-args: |
+            HONEYMCP_GIT_SHA=${{ steps.checkout.outputs.commit }}
           load: true
           tags: honeymcp:ci
           cache-from: type=gha
@@ -137,7 +140,11 @@ jobs:
           v=$(curl -fsS http://127.0.0.1:8080/version)
           echo "$v"
           echo "$v" | jq -e '.name == "honeymcp"' >/dev/null
-          echo "$v" | jq -e '.version | length > 0' >/dev/null
+          # Pull requests normally check out the merge commit.
+          sha=$(git rev-parse HEAD)
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          echo "$v" | jq -e --arg version "$version" --arg sha "${sha:0:12}" \
+            '.version == $version and .git_sha == $sha' >/dev/null
           echo "$v" | jq -e '.build_unix_ts | tonumber > 0' >/dev/null
           echo "$v" | jq -e '.build_time_utc | endswith("Z")' >/dev/null
 

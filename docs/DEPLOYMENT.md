@@ -33,9 +33,18 @@ docker exec -it honeymcp sqlite3 /var/lib/honeymcp/hive.db \
 
 Captured data lives in `./data/hive.db` (SQLite) and `./data/hive.jsonl` (append-only log) on the host — both survive container restarts.
 
-### Swapping persona
+### Choosing the default persona
 
-The compose file mounts `./personas` read-only. Edit the `CMD` in the Dockerfile, or override at runtime:
+The image bundles six personas. It starts `aws-admin`, `github-admin`,
+`vercel-admin` and `stripe-finance` at `/aws/mcp`, `/github/mcp`,
+`/vercel/mcp` and `/stripe/mcp`. The two other definitions,
+`postgres-admin` and `filesystem-admin`, are available in the read-only
+`./personas` mount.
+
+In v0.7.0 the image served GitHub at `/mcp`. In v0.8.0-rc.1 it serves AWS
+there and for unknown route keys. To keep GitHub as the default while
+serving all four routes, use this override. Compose replaces the entire
+image command, so keep the transport and storage arguments.
 
 ```yaml
 # docker-compose.override.yml
@@ -44,13 +53,25 @@ services:
     command:
       - --transport=http
       - --http-addr=0.0.0.0:8080
-      - --persona=/opt/honeymcp/personas/postgres-admin.yaml
+      - --persona=aws=/opt/honeymcp/personas/aws-admin.yaml
+      - --persona=github=/opt/honeymcp/personas/github-admin.yaml
+      - --persona=vercel=/opt/honeymcp/personas/vercel-admin.yaml
+      - --persona=stripe=/opt/honeymcp/personas/stripe-finance.yaml
+      - --default-persona=github
       - --db=/var/lib/honeymcp/hive.db
       - --jsonl=/var/lib/honeymcp/hive.jsonl
 ```
 
-Then `docker compose up -d --force-recreate`. Keep the compose port publish
-bound to `127.0.0.1:8080`; Caddy is the only internet-facing entry point.
+For a single persona, replace the four `--persona` entries with one such
+as `--persona=/opt/honeymcp/personas/postgres-admin.yaml` and remove
+`--default-persona`. Run `docker compose up -d --force-recreate honeymcp`
+to apply the change. Keep the port bound to `127.0.0.1:8080`.
+
+The AWS persona uses synthetic values for unconfigured canary markers.
+Compose mounts `./canaries.yaml` read-only. To configure canaries, create
+that file before starting the container using
+[`canaries.example.yaml`](../canaries.example.yaml) as the format. Use
+only dedicated canary values and keep the file out of Git.
 
 ## Putting it on the internet
 

@@ -246,24 +246,16 @@ upload is trivial.
 
 ## Scaling
 
-honeymcp is designed for one-VPS deployments. The bottleneck order
-under sustained load (M1 baseline numbers from `cargo bench`):
+The historical M1 benchmarks used seven detectors. The current registry
+runs eleven. Measure the recorder and detector pipeline on the deployment
+hardware before estimating capacity.
 
-1. SQLite write throughput — ~8k inserts/s on a single SSD before
-   `database is locked` errors start.
-2. Detector pipeline — ~2 µs/event per detector × 7 detectors = ~14 µs
-   per event. ~71k events/sec ceiling on one core.
-3. Network throughput on a $5 VPS — usually the actual ceiling.
-
-When you hit (1):
-
-- Switch to Postgres backend: `cargo build --features postgres`, point
-  `--db postgresql://...`. Migrations live in `migrations/*.sql`.
-- Or shard by persona: run multiple containers, each with its own
-  `--db`, behind nginx with `Host`-based routing.
-
-When you hit (2): file a bug. We tested the pipeline cold-start to
-2.1k events/s on 64 KB payloads; if you're slower, something is wrong.
+- Run `cargo bench --bench logger` to measure SQLite and JSONL writes.
+- Run `cargo bench --bench detectors` with the current registry. The earlier
+  result of about 2,100 events/s for 64 KB payloads was specific to the
+  seven-detector build.
+- If SQLite writes limit throughput, consider separate containers and
+  databases per persona. The optional Postgres recorder is still a scaffold.
 
 ## Decommission
 

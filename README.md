@@ -11,7 +11,7 @@
 
 > An open-source honeypot for the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) - impersonates a legitimate MCP server to collect threat intelligence on attacks against the MCP ecosystem.
 
-**Project status:** See the [v0.7.0 release notes](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0) for the published build and [Unreleased](CHANGELOG.md#unreleased) for changes on `main`. honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
+**Project status:** This tree prepares [v0.8.0-rc.1](CHANGELOG.md#080-rc1). The previous stable release is [v0.7.0](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0). honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
 
 **Public demo:** Offline. The [quickstart](#quickstart) explains how to build locally.
 
@@ -19,7 +19,7 @@
 
 I built honeymcp because there's no public record of what attackers actually send to MCP servers. The protocol is a year old, products using it ship weekly, and the usual web threat feeds don't cover this layer yet. So I wrote the sensor that collects it.
 
-It's one Rust binary. About 15 MB, SQLite on disk, fits in 256 MiB of RAM. You run it, point DNS, and it answers MCP handshakes the way a real server would. Personas are YAML. I ship four out of the box (`postgres-admin`, `github-admin`, `vercel-admin`, `stripe-finance`) covering the surfaces attackers actually go after: source code, deployments, environment variables, financial data. Anyone scanning the internet for MCP endpoints gets a full conversation with fake tools and canned responses that hold up under multi-turn interrogation.
+The server is a single Rust binary with SQLite on disk. Six YAML personas define the tools and responses clients see. The image starts four by default (`aws-admin`, `github-admin`, `vercel-admin`, `stripe-finance`). It also bundles `postgres-admin` and `filesystem-admin`.
 
 What lands in SQLite: timestamp, method, IP, User-Agent, client name and version, the `Mcp-Session-Id` they used, the `MCP-Protocol-Version` they claimed, and a SHA-256 of the raw params so reruns correlate. Eleven detectors tag events at write time, so you can grep for "prompt-injection traffic that also did tool-enumeration" without scanning the whole DB.
 
@@ -41,13 +41,13 @@ MCP is a young protocol with a rapidly growing attack surface: **tool poisoning*
 - Handles `initialize`, `tools/list`, `tools/call`, and the common `notifications/*` frames.
 - Records a curated allowlist of high-signal request headers (`MCP-Protocol-Version`, `X-Forwarded-For`, `Authorization`, `Origin`, `Referer`, `CF-Connecting-IP`, `CF-IPCountry`, `GeoIP-Country`, `X-Real-IP`, `Accept`, `User-Agent`, and more) into `client_meta`, and logs non-MCP scan paths (`/.env`, `/.git/config`, ...) as `probe` events that still run through the detectors.
 - Loads **personas** from YAML - server name, version, instructions, and a list of fake tools with canned responses, with optional `{{canary.*}}` and `{{arg.*}}` response templating.
-- Records which canary markers were exposed by each response and can import later canary-alert JSON with `--import-canary-hits`, so the dashboard can correlate `marker -> event_id -> source_ip -> later_token_use_ip` without storing token values.
-- Serves **several personas from one process**, routed by URL path (`/<persona>/mcp`); the default image runs `aws-admin` (cloud ops with live canary credentials), `github-admin`, `vercel-admin`, and `stripe-finance` together, with `postgres-admin` and `filesystem-admin` also bundled.
-- Ships as a **Docker image** for one-command deploy; release builds are cosign-keyless-signed with SPDX + CycloneDX SBOMs attached and **SLSA Level 3 build provenance** verifiable via `gh attestation verify` (recipe in [`docs/SLSA.md`](docs/SLSA.md)).
+- Records canary marker names from tool responses. Unconfigured markers render as **synthetic values**. To use configured canaries, supply a map based on [`canaries.example.yaml`](canaries.example.yaml). Import alert JSON with `--import-canary-hits` to compare alerts with earlier exposures.
+- Serves **several personas from one process** at `/<key>/mcp`. In `v0.8.0-rc.1` the image default at `/mcp` changed from GitHub to AWS. Unknown keys also use the default. To keep GitHub, retain the `github` route and set `--default-persona github` in the [Compose command](docs/DEPLOYMENT.md#choosing-the-default-persona).
+- Publishes a signed **Docker image** and build provenance for the image and binary archives. See [verification instructions](docs/SLSA.md).
 - Serves an **operator banner** (research-honeypot disclosure + GDPR contact) at `GET /` and a server-rendered **analyst dashboard** at `/dashboard` (attack classes, campaigns, Geo-IP pulse map, detector co-occurrence heatmap, MCP risk score, live SSE feed, markdown report, Attack Story Timeline, and per-session MCP Sequence Diagram; all assets bundled in the binary, design in [`docs/dashboard-v2-design.md`](docs/dashboard-v2-design.md)). The production Caddy deployment keeps operator endpoints behind a host-local source allowlist plus Basic Auth.
 - Runs **eleven threat detectors** (prompt injection, shell injection, CVE-2025-59536-class hook injection, secret exfil, unicode anomaly, recon, tool enumeration, IMDS-SSRF, path traversal, AWS tool-intent, scanner fingerprinting) on every request, tagging events at write time. Each detection carries its **MITRE ATT&CK / ATLAS technique IDs** in the `detections.mitre_techniques` column so SIEM consumers can pivot on technique without re-deriving the mapping. Full mapping in [`docs/MITRE-MAPPING.md`](docs/MITRE-MAPPING.md).
 - Logs every request/response to **SQLite** (primary, queryable) and optionally mirrors to **JSONL** (grep/jq-friendly), including timestamp, method, SHA-256 of params, raw params, client name/version, session id, transport, remote address, and User-Agent.
-- **Tags operator traffic** at write time (`is_operator` column). `/stats` excludes probes and validation curls by default so any number a third party reads is the external-only corpus; pass `?include_operator=true` to fold them back in.
+- **Tags operator traffic** at write time (`is_operator` column). `/stats` excludes operator traffic by default. Pass `?include_operator=true` to include it. Totals cover both MCP and web probes, with separate event and detection counts for each.
 - **Exposes build provenance** at `GET /version` (crate version, 12-char git short sha with a `-dirty` suffix when relevant, RFC3339 build time). Every deploy is verifiable in one curl.
 - **Exports to STIX 2.1** via `honeymcp --db hive.db --export-stix bundle.json`. Each detection becomes an `indicator` linked to MITRE ATT&CK / ATLAS `attack-pattern` objects (deduped across the bundle) plus per-event `observed-data` SCOs — TAXII / OpenCTI / Sentinel TI / Splunk Add-on for STIX ingest the file directly. Indicator UUIDs are v5-deterministic so re-exports stay stable.
 
@@ -82,14 +82,13 @@ Inspect collected events:
 sqlite3 hive.db 'SELECT method, client_name, response_summary FROM events ORDER BY id DESC LIMIT 20;'
 ```
 
-Correlate imported canary alerts:
+Import alerts into the database that recorded the exposures. An alert without a marker can match by timing alone. Review those matches manually.
 
 ```bash
-./target/release/honeymcp --db hive.db \
-  --persona aws=personas/aws-admin.yaml \
-  --backfill-canary-exposures \
-  --import-canary-hits canary-alert.json
+./target/release/honeymcp --db hive.db --import-canary-hits canary-alert.json
 ```
+
+For older databases, use `--backfill-canary-exposures` with the original personas and default before reviewing matches. See [Upgrading from 0.7.0](CHANGELOG.md#upgrading-from-070).
 
 For deploying the honeypot on a public VPS with HTTPS, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). For day-2 operations — health checks, alert response, triage SQL, backup, scaling — see [`docs/RUNBOOK.md`](docs/RUNBOOK.md). The service-level objectives the project commits to are documented in [`docs/SLOS.md`](docs/SLOS.md).
 
@@ -154,7 +153,7 @@ src/
   server.rs    Session / request dispatcher
   main.rs      CLI entry (clap)
   bin/probes.rs  honeymcp-probes audit CLI
-personas/      Example personas (postgres-admin, github-admin)
+personas/      Six bundled YAML personas (four enabled by the image)
 docs/
   DEPLOYMENT.md         VPS deploy guide (Caddy + systemd)
   threat-model.md       STRIDE pass + known gaps
@@ -217,17 +216,14 @@ make docker       # local image build
 
 ### Performance
 
-The `benches/` directory carries three criterion suites covering the
-detector pipeline, the SQLite + JSONL recorder, and the dispatcher
-end-to-end. Numbers below are from a single M1 MacBook Pro
-(`aarch64-apple-darwin`, release profile, single-core measurement).
-A real Linux VPS gets close to the same shape with about 1.4× the
-CPU cost; treat these as one operator's reproducible baseline rather
-than vendor-style benchmark theatre.
+**Historical results for seven detectors.** These Criterion measurements
+come from a single M1 MacBook Pro (`aarch64-apple-darwin`, release profile,
+one core). The current registry runs eleven detectors. Run the benchmarks
+below to measure the current build on your hardware.
 
 | Stage | Payload | Median latency | Throughput |
 |---|---|---|---|
-| Detector pipeline (analyze_all, all 7 detectors) | 200 B recon | 4.5 µs | ~220 k events/s |
+| Detector pipeline (`analyze_all`) | 200 B recon | 4.5 µs | ~220 k events/s |
 | Detector pipeline | 2 KB prompt-injection | 9.7 µs | ~103 k events/s |
 | Detector pipeline | 64 KB worst case | 462 µs | ~2.1 k events/s |
 | Logger.record (SQLite + JSONL) | 200 B | 260 µs | ~3.8 k events/s |
@@ -240,12 +236,6 @@ than vendor-style benchmark theatre.
 cargo bench                  # all three suites, full criterion sample
 cargo bench --bench detectors -- --quick   # ~30 s, fewer samples
 ```
-
-The bottleneck on a real deployment is the recorder, not the detector
-pipeline; the detectors themselves can analyse two orders of magnitude
-more events than SQLite can persist. That's the right ratio for a
-honeypot: every captured event runs the full classifier without the
-classifier ever pushing back on the request path.
 
 ### Optional feature flags
 
@@ -260,6 +250,7 @@ Default build is SQLite + stderr logs, no external services. Two opt-in features
 |---|---|
 | `RUST_LOG` | Standard `tracing` filter, default `info` |
 | `HONEYMCP_LOG_FORMAT` | `pretty` (default, human-readable stderr) or `json` (ndjson for Loki / Cloudwatch / Datadog) |
+| `HONEYMCP_CANARIES` | Path to the optional canary map. `--canaries` takes precedence. |
 | `HONEYMCP_BANNER_CONTROLLER` | Substituted into the banner served at `GET /` |
 | `HONEYMCP_BANNER_ABUSE_EMAIL` | Contact address on the banner (GDPR Art. 13/14 + Art. 17 channel) |
 | `HONEYMCP_BANNER_CONTACT` | Optional human contact name on the banner |
@@ -294,8 +285,9 @@ for this line and tracked separately if they ever come back.
 | Track | Focus | Status |
 |------|-------|--------|
 | Foundation | stdio + Streamable HTTP + legacy HTTP+SSE, 7 detectors, CI (fmt + clippy + test matrix + audit + deny + coverage), signed release workflow + cosign + SBOMs, threat model + GDPR LIA | ✅ `v0.6.0` shipped 2026-04-27 |
-| Operator surface | Operator banner, `/version` build provenance, `is_operator` traffic filter, server-rendered analyst dashboard (attack-intel overview, campaigns, Geo-IP pulse map, heatmap, live feed, report, Attack Story Timeline + per-session MCP Sequence Diagram) | ✅ shipped on `v0.6`/`v0.7` line |
-| Persona library | `postgres-admin`, `github-admin`, `vercel-admin`, `stripe-finance` shipped; `figma-dev` / `cloudflare-edge` / `linear-pm` open as `good first issue` | 4 of 7 shipped |
+| Operator surface | Operator banner, `/version`, operator traffic filter, Attack Story Timeline and per-session MCP Sequence Diagram | Available in `v0.7.0` |
+| Dashboard analytics | Attack classes, campaigns, country map, detector heatmap, live feed, MCP risk score, persona flows, canary correlations and Markdown report | `v0.8.0-rc.1` |
+| Persona library | [Bundled definitions](personas/) and [image defaults](docs/DEPLOYMENT.md#choosing-the-default-persona) | Six bundled, four started by the image |
 | Storage backends | SQLite is the operator default. Postgres + pgvector lives behind `--features postgres` with the migration set ready; the recorder side is scaffold-only and lights up when corpus growth justifies it | scaffold |
 | Observability | `--features otel` wires the OTLP exporter (`tracing-opentelemetry`); `HONEYMCP_LOG_FORMAT=json` for ndjson stderr; `Dispatcher::handle_request` is `#[instrument]`-ed | code ready, production wiring pending (see [`docs/scope-decisions.md`](docs/scope-decisions.md)) |
 | Corpus + analysis | Honest external-only counts everywhere; first weekly writeup published; data drop gated on ≥200 events from ≥30 unique sources (see [`docs/blog/2026-04-24-first-week.md`](docs/blog/2026-04-24-first-week.md)) | gated on corpus growth |
@@ -305,7 +297,7 @@ for this line and tracked separately if they ever come back.
 
 ## Verify a release
 
-Release images and tag artifacts are signed via cosign keyless (OIDC). To verify before deploying:
+The release workflow signs the image with cosign keyless (OIDC). Verify the image signature before deploying.
 
 ```bash
 cosign verify ghcr.io/kosiorkosa47/honeymcp:vX.Y.Z \
@@ -313,7 +305,7 @@ cosign verify ghcr.io/kosiorkosa47/honeymcp:vX.Y.Z \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
 ```
 
-SBOMs (SPDX + CycloneDX) are attached to each GitHub Release and also attested to the container image digest.
+Each GitHub Release includes SPDX and CycloneDX SBOM files. The workflow also attests the SPDX SBOM to the image digest. See [SBOM verification](docs/SLSA.md#verifying-the-sbom-independent-of-provenance).
 
 ## License
 

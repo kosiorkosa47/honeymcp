@@ -43,7 +43,12 @@ external-default-features = "allow"
 [advisories]
 version = 2
 yanked = "warn"
-ignore = []
+ignore = [
+    # Pulled in by serde_yaml, which only parses persona and canary files that the
+    # operator supplies. Nothing a client sends reaches it. Remove this entry once
+    # the YAML parser is replaced.
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained, no safe upgrade; parses trusted files only" },
+]
 
 [sources]
 unknown-registry = "warn"
