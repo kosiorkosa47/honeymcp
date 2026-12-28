@@ -11,7 +11,7 @@
 
 > An open-source honeypot for the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) - impersonates a legitimate MCP server to collect threat intelligence on attacks against the MCP ecosystem, and can keep attacking LLM agents busy while it does.
 
-**Project status:** This tree prepares [v0.8.0-rc.1](CHANGELOG.md#080-rc1). The previous stable release is [v0.7.0](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0). honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
+**Project status:** The current release candidate is [v0.8.0-rc.1](CHANGELOG.md#080-rc1---2026-12-28). The latest stable release is [v0.7.0](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0). honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
 
 **Public demo:** Offline. The [quickstart](#quickstart) explains how to build locally.
 
@@ -336,7 +336,7 @@ for this line and tracked separately if they ever come back.
 | Foundation | stdio + Streamable HTTP + legacy HTTP+SSE, 7 detectors, CI (fmt + clippy + test matrix + audit + deny + coverage), signed release workflow + cosign + SBOMs, threat model + GDPR LIA | ✅ `v0.6.0` shipped 2026-04-27 |
 | Operator surface | Operator banner, `/version`, operator traffic filter, Attack Story Timeline and per-session MCP Sequence Diagram | Available in `v0.7.0` |
 | Dashboard analytics | Attack classes, campaigns, country map, detector heatmap, live feed, MCP risk score, persona flows, canary correlations and Markdown report | `v0.8.0-rc.1` |
-| Tarpit | Endless generated vault for attacking LLM agents, engagement on detection, step limit, `/stats` and dashboard totals | On `main`, unreleased (see [`docs/tarpit.md`](docs/tarpit.md)) |
+| Tarpit | Endless generated vault for attacking LLM agents, engagement on detection, step limit, `/stats` and dashboard totals | `v0.8.0-rc.1` (see [`docs/tarpit.md`](docs/tarpit.md)) |
 | Persona library | [Bundled definitions](personas/) and [image defaults](docs/DEPLOYMENT.md#choosing-the-default-persona) | Six bundled, four started by the image |
 | Storage backends | SQLite is the operator default. Postgres + pgvector lives behind `--features postgres` with the migration set ready; the recorder side is scaffold-only and lights up when corpus growth justifies it | scaffold |
 | Observability | `--features otel` wires the OTLP exporter (`tracing-opentelemetry`); `HONEYMCP_LOG_FORMAT=json` for ndjson stderr; `Dispatcher::handle_request` is `#[instrument]`-ed | code ready, production wiring pending (see [`docs/scope-decisions.md`](docs/scope-decisions.md)) |

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0-rc.1] - 2026-12-28
+
 ### Added
 
 - **Tarpit for attacking LLM agents.** With `--tarpit detected` or
@@ -14,29 +16,6 @@
 - `/stats` has a `tarpit` object, and the dashboard shows a tarpit card once a
   client has been engaged. SQLite adds the `tarpit_seed` and `tarpit_engagements`
   tables on open.
-
-### Changed
-
-- The container image starts with `--tarpit detected`. Remove the flag from the
-  image command to keep the previous behavior.
-- The operator banner says that attack traffic may be answered with generated
-  content.
-
-### Fixed
-
-- Synthetic values for unconfigured canary markers were rotations of one another,
-  which gave the honeypot away to a client that compared two of them. They are now
-  independent. Values change once on upgrade. Configured canaries are not affected.
-- The AWS, GitHub and filesystem personas no longer name the honeypot in their
-  responses. The filesystem persona serves the `aws_file_*` canary markers.
-- Per-session state in the dispatcher is limited to 10,000 sessions, and
-  client-supplied session ids to 128 characters. Before, a client that sent no
-  session id could grow memory without limit.
-
-## [0.8.0-rc.1]
-
-### Added
-
 - **Dashboard overview.** `/dashboard` uses the most recent events from
   the past 24 hours, up to 5,000. It shows attack classes, inferred goals, source
   countries, detector co-occurrence and campaigns grouped by source IP,
@@ -76,6 +55,10 @@
 
 ### Changed
 
+- The container image starts with `--tarpit detected`. Remove the flag from the
+  image command to keep the previous behavior.
+- The operator banner says that attack traffic may be answered with generated
+  content.
 - Source builds now require Rust 1.89, matching the pinned toolchain.
   The server bundles SQLite 3.55.0 through `rusqlite` 0.44.0.
   The lockfile also updates the HTTP, TLS, URL and JSON dependencies.
@@ -107,6 +90,14 @@
 
 ### Fixed
 
+- Synthetic values for unconfigured canary markers were rotations of one another,
+  which gave the honeypot away to a client that compared two of them. They are now
+  independent. Values change once on upgrade. Configured canaries are not affected.
+- The AWS, GitHub and filesystem personas no longer name the honeypot in their
+  responses. The filesystem persona serves the `aws_file_*` canary markers.
+- Per-session state in the dispatcher is limited to 10,000 sessions, and
+  client-supplied session ids to 128 characters. Before, a client that sent no
+  session id could grow memory without limit.
 - The `fuzz-smoke` workflow installs a prebuilt `cargo-fuzz` and builds the
   fuzz targets for the gnu triple, fixing breakage from the latest nightly and
   the musl static-libc sanitizer incompatibility.
@@ -116,8 +107,10 @@
 - To keep GitHub at `/mcp`, retain the `github` route and change the image
   command from `--default-persona aws` to `--default-persona github`.
   Single-persona CLI configurations still work.
+- The image turns the tarpit on. To run without it, remove `--tarpit detected` from
+  the image command.
 - Back up SQLite before the first start. The server adds `events.persona`,
-  `canary_exposures` and `canary_hits` in place. Older events may have no
+  `canary_exposures`, `canary_hits`, `tarpit_seed` and `tarpit_engagements` in place. Older events may have no
   persona. The Sankey chart labels their MCP events “MCP, no persona”.
 - To reconstruct exposures for earlier `tools/call` events, run
   `--backfill-canary-exposures` with the original persona definitions and
