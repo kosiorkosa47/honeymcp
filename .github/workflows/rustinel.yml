@@ -39,9 +39,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: git show "$BASE_SHA:Cargo.lock" > base.Cargo.lock || cp Cargo.lock base.Cargo.lock
 
-      # Pinned to a commit. The v0 tag still points at 0.1.1, which checks no
-      # advisories in CI. Go back to a release tag once a newer one is out.
-      - uses: kosiorkosa47/rustinel@74b4d3dbda61620ec091e79a6ea984c24882ed6b
+      # Pinned to a commit. Versions before 0.2.0 check no advisories in CI.
+      - uses: kosiorkosa47/rustinel@b870ac0cac5d762e44457b394ef5bda648eb0de5 # v0.2.0
         with:
           command: diff
           base-lockfile: base.Cargo.lock
