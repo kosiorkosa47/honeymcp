@@ -87,8 +87,7 @@
   Single-persona CLI configurations still work.
 - Back up SQLite before the first start. The server adds `events.persona`,
   `canary_exposures` and `canary_hits` in place. Older events may have no
-  persona. The Sankey chart groups these under “probe surface” even for
-  MCP events. The counters use the method to distinguish probes.
+  persona. The Sankey chart labels their MCP events “MCP, no persona”.
 - To reconstruct exposures for earlier `tools/call` events, run
   `--backfill-canary-exposures` with the original persona definitions and
   default. Missing or unrecognized persona names fall back to that default.
