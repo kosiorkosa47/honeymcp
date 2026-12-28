@@ -11,7 +11,7 @@
 
 > An open-source honeypot for the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) - impersonates a legitimate MCP server to collect threat intelligence on attacks against the MCP ecosystem.
 
-**Project status:** See the [v0.7.0 release notes](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0) for the published build and [Unreleased](CHANGELOG.md#unreleased) for changes on `main`. honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
+**Project status:** This tree prepares [v0.8.0-rc.1](CHANGELOG.md#080-rc1). The latest published release is [v0.7.0](https://github.com/kosiorkosa47/honeymcp/releases/tag/v0.7.0). honeymcp supports Streamable HTTP (MCP spec 2025-06-18) and legacy HTTP+SSE.
 
 **Public demo:** Offline. The [quickstart](#quickstart) explains how to build locally.
 
