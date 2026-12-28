@@ -207,6 +207,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          # A release candidate must never become `latest`.
+          flavor: |
+            latest=${{ !contains(github.ref_name, '-rc.') }}
           tags: |
             type=ref,event=tag
             type=semver,pattern={{version}}
