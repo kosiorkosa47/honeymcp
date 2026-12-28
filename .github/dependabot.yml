@@ -41,6 +41,9 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    # Its tag is the Rust version, which has to match rust-toolchain.toml.
+    ignore:
+      - dependency-name: "dtolnay/rust-toolchain"
     labels: ["dependencies", "github-actions"]
 
   - package-ecosystem: "docker"
