@@ -156,7 +156,8 @@ jobs:
           done
 
           echo "--- /healthz ---"
-          curl -fsS http://127.0.0.1:8080/healthz | grep -qx ok
+          body=$(curl -fsS http://127.0.0.1:8080/healthz)
+          grep -qx ok <<< "$body"
 
           echo "--- /version ---"
           v=$(curl -fsS http://127.0.0.1:8080/version)
@@ -171,8 +172,8 @@ jobs:
           echo "$v" | jq -e '.build_time_utc | endswith("Z")' >/dev/null
 
           echo "--- GET / (Accept: text/plain → operator banner) ---"
-          curl -fsS -H 'Accept: text/plain' http://127.0.0.1:8080/ \
-            | grep -qi 'honeypot'
+          body=$(curl -fsS -H 'Accept: text/plain' http://127.0.0.1:8080/)
+          grep -qi 'honeypot' <<< "$body"
 
           echo "--- POST /mcp initialize (Streamable HTTP) ---"
           curl -fsS --max-time 5 -X POST http://127.0.0.1:8080/mcp \
@@ -180,6 +181,18 @@ jobs:
             -H 'Accept: application/json' \
             -d '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18"}}' \
             | jq -e '.result.protocolVersion | length > 0' >/dev/null
+
+          echo "--- tarpit: on in the image, and engages on an attack ---"
+          call() {
+            curl -fsS --max-time 10 -X POST http://127.0.0.1:8080/mcp \
+              -H 'Content-Type: application/json' -H 'X-Forwarded-For: 203.0.113.9' \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+              | jq -r '.result.content[0].text'
+          }
+          call get_secret_value '{"secret_id":"prod/rds/master"}' >/dev/null
+          path=$(call get_secret_value '{"secret_id":"no/such/secret"}' | jq -er .role_credential)
+          call vault_read "{\"path\":\"$path\"}" | jq -e '.state | length > 0' >/dev/null
+          curl -fsS http://127.0.0.1:8080/stats | jq -e '.tarpit.engagements == 1' >/dev/null
 
       - name: Container logs (always, for postmortem)
         if: always()
