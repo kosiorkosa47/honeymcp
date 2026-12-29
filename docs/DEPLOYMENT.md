@@ -41,7 +41,7 @@ The image bundles six personas. It starts `aws-admin`, `github-admin`,
 `postgres-admin` and `filesystem-admin`, are available in the read-only
 `./personas` mount.
 
-In v0.7.0 the image served GitHub at `/mcp`. In v0.8.0-rc.1 it serves AWS
+In v0.7.0 the image served GitHub at `/mcp`. In v0.8.0 it serves AWS
 there and for unknown route keys. To keep GitHub as the default while
 serving all four routes, use this override. Compose replaces the entire
 image command, so keep the transport and storage arguments.
