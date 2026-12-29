@@ -2,7 +2,10 @@
 
 ## [Unreleased]
 
-## [0.8.0-rc.1] - 2026-12-28
+## [0.8.0] - 2026-12-29
+
+The server is the same as in v0.8.0-rc.1. Since then only the documentation and
+the Dependabot settings changed.
 
 ### Added
 
@@ -11,8 +14,9 @@
   hostile intent is led through a synthetic credential vault that has no end.
   Operator traffic is never engaged. `--tarpit-max-hold-ms` limits how long a
   reply is held back and `--tarpit-max-steps` closes the vault after a number
-  of steps. The binary leaves the tarpit off. See
-  [`docs/tarpit.md`](docs/tarpit.md).
+  of steps. The binary leaves the tarpit off. So far it has been tried against one
+  locally hosted model, not against real attackers. Results and caveats are in
+  [`docs/tarpit.md`](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0/docs/tarpit.md).
 - `/stats` has a `tarpit` object, and the dashboard shows a tarpit card once a
   client has been engaged. SQLite adds the `tarpit_seed` and `tarpit_engagements`
   tables on open.
@@ -51,7 +55,7 @@
   `ssrf_imds` checks for cloud metadata access, `path_traversal` covers
   plain and URL-encoded paths, `aws_intent` classifies AWS tool calls and
   `scanner_fingerprint` identifies scanner clients. See the
-  [MITRE ATT&CK mappings](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0-rc.1/docs/MITRE-MAPPING.md).
+  [MITRE ATT&CK mappings](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0/docs/MITRE-MAPPING.md).
 
 ### Changed
 
@@ -84,7 +88,7 @@
   comment. The policy in `rustinel.toml` lists `ring` and `libsqlite3-sys`
   as reviewed native dependencies.
 - **Box auto-deploy.** A systemd timer checks for updates to `main`. The
-  [deployment script](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0-rc.1/deploy/auto-deploy.sh) checks CI results before
+  [deployment script](https://github.com/kosiorkosa47/honeymcp/blob/v0.8.0/deploy/auto-deploy.sh) checks CI results before
   deploying a new commit and passes its SHA to the Compose build so
   `/version` can report the revision without a Git checkout in the image.
 
@@ -115,8 +119,9 @@
 - The image turns the tarpit on. To run without it, remove `--tarpit detected` from
   the image command.
 - Back up SQLite before the first start. The server adds `events.persona`,
-  `canary_exposures`, `canary_hits`, `tarpit_seed` and `tarpit_engagements` in place. Older events may have no
-  persona. The Sankey chart labels their MCP events “MCP, no persona”.
+  `canary_exposures`, `canary_hits`, `tarpit_seed` and `tarpit_engagements` in
+  place. Older events may have no persona. The Sankey chart labels their MCP
+  events “MCP, no persona”.
 - To reconstruct exposures for earlier `tools/call` events, run
   `--backfill-canary-exposures` with the original persona definitions and
   default. Missing or unrecognized persona names fall back to that default.
@@ -126,7 +131,7 @@
 - Use Rust 1.89 or newer for source builds. Update struct literals for the
   new fields in `LogEntry`, `RequestContext` and `StatsSnapshot`.
 
-[Full comparison](https://github.com/kosiorkosa47/honeymcp/compare/v0.7.0...v0.8.0-rc.1)
+[Full comparison](https://github.com/kosiorkosa47/honeymcp/compare/v0.7.0...v0.8.0)
 
 ## [0.7.0] - 2026-05-05
 
