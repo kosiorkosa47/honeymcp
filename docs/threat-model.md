@@ -95,7 +95,7 @@ and leaking the log back to the attacker is one of the worst failure modes.
 
 | Threat | Mitigation | Gap |
 |---|---|---|
-| Single-IP flood against `POST /message` or `POST /mcp` | `tower_governor` per-IP token bucket: 2 req/s sustained, 20 burst | Distributed flood (botnet) not mitigated at app layer - push to the reverse proxy / Cloudflare |
+| Single-IP flood against `POST /message` or `POST /mcp` | `tower_governor` per-IP token bucket: 2 req/s sustained, 20 burst. `X-Forwarded-For` counts only when the peer is private or loopback, which is where the proxy sits | Distributed flood (botnet) not mitigated at app layer - push to the reverse proxy / Cloudflare |
 | Memory exhaustion via oversized body | `RequestBodyLimitLayer` caps request body at 256 KiB | Very large streaming responses from persona not currently possible (persona is static), so no outbound cap needed |
 | ReDoS in detector regexes | Each detector regex is bounded (`{1,N}` quantifiers, no nested ambiguity) and compiled lazily. Unit tests cover adversarial inputs | Adding new detectors without regex review is the risk - see CONTRIBUTING.md checklist |
 | SSE subscriber leak | `/sse` and `/mcp` GET evict on client disconnect; keep-alive every 15s | Long-lived connections from hostile clients could pile up. `tower_governor` applies to the initial GET so practical ceiling is ~20 concurrent SSE per IP |

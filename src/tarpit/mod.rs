@@ -19,7 +19,7 @@
 pub mod maze;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -230,34 +230,43 @@ pub(crate) fn evict_oldest<V>(map: &mut HashMap<String, V>, n: usize, age_key: i
 /// Private and loopback addresses are usually a proxy or a shared host, where
 /// one hostile client must not drag its neighbours in; those go by session.
 fn source_key(ctx: &RequestContext) -> String {
-    match ctx.remote_addr.as_deref().and_then(parse_ip) {
-        Some(IpAddr::V4(ip))
-            if !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || is_cgnat(ip)) =>
-        {
-            format!("ip:{ip}")
-        }
-        // One IPv6 customer typically holds a whole /64.
-        Some(IpAddr::V6(ip))
-            if !(ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()) =>
-        {
-            let s = ip.segments();
-            format!("ip:{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-        }
-        _ => format!("session:{}", ctx.session_id),
+    match ctx
+        .remote_addr
+        .as_deref()
+        .and_then(parse_ip)
+        .and_then(public_source)
+    {
+        Some(IpAddr::V4(ip)) => format!("ip:{ip}"),
+        Some(IpAddr::V6(net)) => format!("ip:{net}/64"),
+        None => format!("session:{}", ctx.session_id),
     }
 }
 
-fn is_cgnat(ip: std::net::Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 100 && (64..128).contains(&o[1])
+/// The public address one client is known by, or `None` for private, loopback and
+/// carrier-grade NAT addresses. IPv6 is cut to the /64, which one customer
+/// typically holds whole.
+pub(crate) fn public_source(ip: IpAddr) -> Option<IpAddr> {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let o = ip.octets();
+            let cgnat = o[0] == 100 && (64..128).contains(&o[1]);
+            let local = ip.is_private() || ip.is_loopback() || ip.is_link_local() || cgnat;
+            (!local).then_some(ip.into())
+        }
+        IpAddr::V6(ip) => {
+            let local = ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local();
+            let s = ip.segments();
+            (!local).then(|| Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0).into())
+        }
+    }
 }
 
-fn parse_ip(addr: &str) -> Option<IpAddr> {
+/// Parse an address with or without a port.
+pub(crate) fn parse_ip(addr: &str) -> Option<IpAddr> {
     addr.parse::<SocketAddr>()
         .map(|a| a.ip())
         .or_else(|_| addr.parse::<IpAddr>())
         .ok()
-        .map(|ip| ip.to_canonical())
 }
 
 #[cfg(test)]

@@ -134,3 +134,7 @@ Read these numbers with care:
   tuned, some agents did recognise it as an endless chain.
 - Replies were not held back during the trial (`--tarpit-max-hold-ms 0`). The default
   adds up to four seconds per step.
+- The server's rate limit was active, and the test client waited and retried without
+  telling the agent. An agent that calls faster than the limit gets HTTP 429 instead,
+  which the trial did not cover. Up to v0.8.0 the limit was one call every two seconds
+  after the first 20. It is two calls per second now.

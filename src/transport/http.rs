@@ -31,7 +31,7 @@
 //! browser-based attackers too.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,7 +56,12 @@ use tracing::{debug, info, warn};
 
 use crate::protocol::JsonRpcRequest;
 use crate::stats::StatsProvider;
+use crate::tarpit::{parse_ip, public_source};
 use crate::transport::{Handler, RequestContext, Transport};
+use tower_governor::{
+    errors::GovernorError, governor::GovernorConfigBuilder, key_extractor::KeyExtractor,
+    GovernorLayer,
+};
 
 pub struct HttpTransport {
     addr: SocketAddr,
@@ -215,6 +220,60 @@ fn remote_addr_from(headers: &HeaderMap, peer: SocketAddr) -> String {
         .unwrap_or_else(|| peer.to_string())
 }
 
+/// Sustained rate of the token bucket on the MCP routes: one request per period.
+/// `GovernorConfigBuilder::per_second(n)` sets a period of n seconds, not n requests
+/// per second, so the period is spelled out here.
+const RATE_PERIOD: Duration = Duration::from_millis(500);
+/// Requests a client may send at once, enough for any MCP handshake.
+const RATE_BURST: u32 = 20;
+
+/// Rate-limit key: the address a request came from, or its /64 for IPv6.
+///
+/// A public peer is the client itself, and an `X-Forwarded-For` it sends is only a
+/// claim. A private or loopback peer is normally the operator's proxy, and there the
+/// header tells clients apart. Without that, everyone behind the proxy shares one
+/// bucket and a single busy client locks the others out.
+#[derive(Debug, Clone, Copy)]
+struct ClientIp;
+
+impl KeyExtractor for ClientIp {
+    type Key = IpAddr;
+
+    fn extract<T>(&self, req: &http::Request<T>) -> Result<IpAddr, GovernorError> {
+        let ConnectInfo(peer) = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .ok_or(GovernorError::UnableToExtractKey)?;
+        if let Some(public) = public_source(peer.ip()) {
+            return Ok(public);
+        }
+        let client = parse_ip(&remote_addr_from(req.headers(), *peer)).unwrap_or(peer.ip());
+        Ok(public_source(client).unwrap_or(client))
+    }
+}
+
+/// Apply the per-client token bucket to `routes`.
+fn rate_limited<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
+    let config = Arc::new(
+        GovernorConfigBuilder::default()
+            .key_extractor(ClientIp)
+            .period(RATE_PERIOD)
+            .burst_size(RATE_BURST)
+            .finish()
+            .expect("valid governor config"),
+    );
+    // Buckets are kept per client, so drop the ones that have refilled.
+    let limiter = config.limiter().clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            limiter.retain_recent();
+        }
+    });
+    routes.layer(GovernorLayer { config })
+}
+
 /// Fallback for any route the honeypot doesn't model as MCP. Scanners hammer
 /// paths like `/.env`, `/.git/config`, `/admin`, `/wp-login.php`; logging each
 /// as a `probe` event captures the broad recon surface and runs the same
@@ -260,20 +319,6 @@ impl Transport for HttpTransport {
             .allow_methods(tower_http::cors::Any)
             .allow_headers(tower_http::cors::Any);
 
-        // Per-IP token bucket on /message: ~2 req/s sustained with a 20-request
-        // burst. This is generous enough for any legitimate MCP client (bursts
-        // during handshake) and hostile enough to blunt a single-source flood.
-        let governor_conf = std::sync::Arc::new(
-            tower_governor::governor::GovernorConfigBuilder::default()
-                .per_second(2)
-                .burst_size(20)
-                .finish()
-                .expect("valid governor config"),
-        );
-        let governor_layer = tower_governor::GovernorLayer {
-            config: governor_conf,
-        };
-
         // Global request-body cap: 256 KiB. An MCP JSON-RPC message that needs
         // more than that is almost certainly an attempt to exhaust memory.
         let body_limit = tower_http::limit::RequestBodyLimitLayer::new(256 * 1024);
@@ -303,9 +348,9 @@ impl Transport for HttpTransport {
                     .get(mcp_sse_handler)
                     .delete(mcp_delete_handler),
             )
-            .layer(governor_layer)
             .layer(body_limit)
             .with_state(state.clone());
+        let message_routes = rate_limited(message_routes);
 
         // Dashboard v2 surface. Built only when a Logger reference is
         // available; otherwise the routes return a clear 503 explaining
@@ -915,6 +960,65 @@ mod tests {
         let (ua, meta) = header_meta(&h);
         assert!(ua.is_none());
         assert!(meta.is_none());
+    }
+
+    #[test]
+    fn rate_limit_key_trusts_the_forwarded_header_only_behind_a_proxy() {
+        let key = |peer: &str, forwarded: Option<&str>| {
+            let mut req = http::Request::new(());
+            req.extensions_mut()
+                .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            if let Some(f) = forwarded {
+                req.headers_mut()
+                    .insert("x-forwarded-for", f.parse().unwrap());
+            }
+            ClientIp.extract(&req).unwrap().to_string()
+        };
+        // Loopback or a container network: the proxy names the client.
+        for proxy in ["127.0.0.1:9", "172.18.0.2:9", "[::ffff:172.18.0.2]:9"] {
+            assert_eq!(key(proxy, Some("203.0.113.9, 10.0.0.1")), "203.0.113.9");
+        }
+        assert_eq!(key("127.0.0.1:9", None), "127.0.0.1");
+        assert_eq!(key("127.0.0.1:9", Some("not an address")), "127.0.0.1");
+        // A public peer cannot pick its own bucket.
+        assert_eq!(key("198.51.100.7:9", Some("203.0.113.9")), "198.51.100.7");
+        // Rotating through an IPv6 /64 does not help either.
+        assert_eq!(
+            key("[2001:db8:1:2::a]:9", None),
+            key("[2001:db8:1:2:ffff::b]:9", None)
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limit_is_per_client_and_refills_twice_a_second() {
+        let app = rate_limited(Router::new().route("/mcp", get(|| async { "ok" })));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let hit = |ip: &'static str| async move {
+            raw_get(&addr, "/mcp", &[("X-Forwarded-For", ip)])
+                .await
+                .status
+        };
+
+        let mut served = 0;
+        while hit("203.0.113.9").await == 200 {
+            served += 1;
+            assert!(served < 100, "no limit");
+        }
+        assert!(served >= RATE_BURST, "burst was only {served}");
+        assert_eq!(hit("198.51.100.7").await, 200, "clients share a bucket");
+
+        // One period refills one request. A little slack for a busy machine.
+        tokio::time::sleep(RATE_PERIOD + Duration::from_millis(100)).await;
+        assert_eq!(hit("203.0.113.9").await, 200, "refills too slowly");
     }
 
     #[tokio::test]
