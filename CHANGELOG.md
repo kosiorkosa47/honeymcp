@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The rate limit on the MCP routes allowed one request every two seconds after the
+  burst, not the documented two per second. An attacking agent ran into HTTP 429
+  after about 20 tool calls.
+- Behind a reverse proxy all clients shared one rate limit, so a single busy client
+  locked the others out. The limit now follows `X-Forwarded-For` when the connection
+  comes from a private or loopback address. For a public address the header is
+  ignored, and IPv6 clients are limited per /64.
+
 ## [0.8.0] - 2026-12-29
 
 The server is the same as in v0.8.0-rc.1. Since then only the documentation and
