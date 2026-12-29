@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-29
+
+Upgrade from 0.8.0 if you use the tarpit or run behind a reverse proxy. There is
+nothing to migrate.
+
 ### Fixed
 
 - The rate limit on the MCP routes allowed one request every two seconds after the
@@ -11,6 +16,8 @@
   locked the others out. The limit now follows `X-Forwarded-For` when the connection
   comes from a private or loopback address. For a public address the header is
   ignored, and IPv6 clients are limited per /64.
+
+[Full comparison](https://github.com/kosiorkosa47/honeymcp/compare/v0.8.0...v0.8.1)
 
 ## [0.8.0] - 2026-12-29
 
